@@ -6,6 +6,7 @@ import jakarta.persistence.*;
 import lombok.*;
 
 import java.time.LocalDateTime;
+import java.time.Instant;
 
 @Entity
 @Table(name = "tasks")
@@ -51,14 +52,35 @@ public class Task {
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
+    @Column(name = "created_at_utc", columnDefinition = "timestamptz")
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Instant createdAtUtc;
+
+    @com.fasterxml.jackson.annotation.JsonGetter("createdAt")
+    public String createdAtValue() {
+        return createdAtUtc != null ? createdAtUtc.toString() : (createdAt == null ? null : createdAt.toString());
+    }
+
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
 
+    @Column(name = "updated_at_utc", columnDefinition = "timestamptz")
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Instant updatedAtUtc;
+
+    @com.fasterxml.jackson.annotation.JsonGetter("updatedAt")
+    public String updatedAtValue() {
+        return updatedAtUtc != null ? updatedAtUtc.toString() : (updatedAt == null ? null : updatedAt.toString());
+    }
+
     @PrePersist
     public void prePersist() {
-        LocalDateTime now = LocalDateTime.now();
+        Instant eventNow = Instant.now();
+        LocalDateTime now = LocalDateTime.ofInstant(eventNow, java.time.ZoneOffset.UTC);
         this.createdAt = now;
+            createdAtUtc = eventNow;
         this.updatedAt = now;
+        updatedAtUtc = eventNow;
         if (this.status == null) {
             this.status = TaskStatus.Pending;
         }
@@ -69,6 +91,7 @@ public class Task {
 
     @PreUpdate
     public void preUpdate() {
-        this.updatedAt = LocalDateTime.now();
+        updatedAtUtc = Instant.now();
+        updatedAt = LocalDateTime.ofInstant(updatedAtUtc, java.time.ZoneOffset.UTC);
     }
 }

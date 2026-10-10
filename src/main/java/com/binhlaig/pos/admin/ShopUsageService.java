@@ -48,7 +48,7 @@ public class ShopUsageService {
         override.setMaxDevices(request.maxDevices());
         override.setNote(cleanNullable(request.note()));
         override.setActive(true);
-        override.setUpdatedAt(OffsetDateTime.now());
+        override.setUpdatedAt(OffsetDateTime.now(java.time.ZoneOffset.UTC));
         overrideRepository.save(override);
 
         return getUsage(shop.getId());

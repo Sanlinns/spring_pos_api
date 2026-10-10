@@ -1,5 +1,7 @@
 package com.binhlaig.pos.admin.dto;
 
+import com.binhlaig.pos.admin.ShopRegion;
+
 public record AdminShopRegisterResponse(
         String message,
         String username,
@@ -9,6 +11,8 @@ public record AdminShopRegisterResponse(
         Long shopId,
         String shopCode,
         String shopName,
-        String address
+        String address,
+        ShopRegion region,
+        String timezone
 ) {
 }

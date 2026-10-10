@@ -5,6 +5,7 @@
 //
 //import java.time.LocalDate;
 //import java.time.LocalDateTime;
+//import java.time.Instant;
 //import java.util.ArrayList;
 //import java.util.List;
 //
@@ -53,6 +54,7 @@ import lombok.*;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -78,8 +80,26 @@ public class TimecardShift {
     @Column(name = "clock_in_time", nullable = false)
     private LocalDateTime clockInTime;
 
+    @Column(name = "clock_in_time_utc", columnDefinition = "timestamptz")
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Instant clockInTimeUtc;
+
+    @com.fasterxml.jackson.annotation.JsonGetter("clockInTime")
+    public String clockInTimeValue() {
+        return clockInTimeUtc != null ? clockInTimeUtc.toString() : (clockInTime == null ? null : clockInTime.toString());
+    }
+
     @Column(name = "clock_out_time")
     private LocalDateTime clockOutTime;
+
+    @Column(name = "clock_out_time_utc", columnDefinition = "timestamptz")
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Instant clockOutTimeUtc;
+
+    @com.fasterxml.jackson.annotation.JsonGetter("clockOutTime")
+    public String clockOutTimeValue() {
+        return clockOutTimeUtc != null ? clockOutTimeUtc.toString() : (clockOutTime == null ? null : clockOutTime.toString());
+    }
 
     @Column(columnDefinition = "TEXT")
     private String note;
@@ -93,4 +113,10 @@ public class TimecardShift {
     @Builder.Default
     @OneToMany(mappedBy = "shift", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     private List<TimecardBreak> breaks = new ArrayList<>();
+    @PrePersist
+    @PreUpdate
+    void syncUtcMirrors() {
+        if (clockInTimeUtc != null) clockInTime = LocalDateTime.ofInstant(clockInTimeUtc, java.time.ZoneOffset.UTC);
+        if (clockOutTimeUtc != null) clockOutTime = LocalDateTime.ofInstant(clockOutTimeUtc, java.time.ZoneOffset.UTC);
+    }
 }

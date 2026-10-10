@@ -14,6 +14,7 @@ public record ShopSettingsResponse(
         Integer currencyDecimalDigits,
         String currencyPosition,
 
-        BigDecimal taxPercent
+        BigDecimal taxPercent,
+        com.binhlaig.pos.admin.ShopRegion region
 ) {
 }

@@ -80,7 +80,8 @@ public class PlanLimitService {
 
         usage.setStaffCount(toIntCount(staffRepository.countByShopId(shopId)));
         usage.setProductCount(toIntCount(productRepository.countByShopId(shopId)));
-        usage.setReceiptCount(toIntCount(receiptRepository.countByShopIdAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(shopId, start, end)));
+        java.time.ZoneId zone = java.time.ZoneId.of(findShop(shopId).getTimezone());
+        usage.setReceiptCount(toIntCount(receiptRepository.countEventsDuring(shopId, start.atZone(zone).toInstant(), end.atZone(zone).toInstant(), start, end)));
         if (usage.getStorageUsedMb() == null) {
             usage.setStorageUsedMb(0);
         }
@@ -181,8 +182,8 @@ public class PlanLimitService {
 
     @Transactional
     public ShopUsageMonthly getOrCreateCurrentMonthUsage(Long shopId) {
-        findShop(shopId);
-        YearMonth currentMonth = YearMonth.now();
+        Shop shop = findShop(shopId);
+        YearMonth currentMonth = YearMonth.now(java.time.ZoneId.of(shop.getTimezone()));
         return usageRepository.findByShopIdAndYearAndMonth(shopId, currentMonth.getYear(), currentMonth.getMonthValue())
                 .orElseGet(() -> usageRepository.save(ShopUsageMonthly.builder()
                         .shopId(shopId)
@@ -239,7 +240,7 @@ public class PlanLimitService {
 
     private boolean isExpired(Shop shop) {
         return shop.getSubscriptionEndDate() != null
-                && shop.getSubscriptionEndDate().isBefore(LocalDate.now());
+                && shop.getSubscriptionEndDate().isBefore(LocalDate.now(java.time.ZoneId.of(shop.getTimezone())));
     }
 
     private void assertBelowLimit(Integer usage, Integer limit, String message) {

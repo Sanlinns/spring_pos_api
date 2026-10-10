@@ -262,7 +262,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -275,6 +275,7 @@ public class TimecardService {
     private final StaffRepository staffRepository;
     private final UserRepository userRepository;
     private final JwtService jwtService;
+    private final com.binhlaig.pos.common.ShopTime shopTime;
 
     @Transactional(readOnly = true)
     public List<TimecardShiftResponse> getShifts(Long employeeId, String authorizationHeader) {
@@ -311,9 +312,12 @@ public class TimecardService {
         Staff staff = staffRepository.findByIdAndShopId(req.getEmployeeId(), sessionInfo.shopId())
                 .orElseThrow(() -> new RuntimeException("Staff not found in current shop"));
 
+        Instant clockIn = Instant.now();
+        LocalDate workDate = shopTime.workDate(sessionInfo.shopId(), clockIn);
+
         boolean alreadyOpen = shiftRepository.existsByEmployeeIdAndWorkDateAndClockOutTimeIsNull(
                 staff.getId(),
-                LocalDate.now()
+                workDate
         );
 
         if (alreadyOpen) {
@@ -324,8 +328,8 @@ public class TimecardService {
                 .employeeId(staff.getId())
                 .shopId(sessionInfo.shopId())
                 .shopCode(sessionInfo.shopCode())
-                .workDate(LocalDate.now())
-                .clockInTime(LocalDateTime.now())
+                .workDate(workDate)
+                .clockInTimeUtc(clockIn)
                 .note(req.getNote())
                 .build();
 
@@ -342,20 +346,20 @@ public class TimecardService {
         TimecardShift shift = shiftRepository.findByIdAndShopId(shiftId, sessionInfo.shopId())
                 .orElseThrow(() -> new RuntimeException("Shift not found"));
 
-        if (shift.getClockOutTime() != null) {
+        if (shift.clockOutTimeValue() != null) {
             throw new RuntimeException("Shift already clocked out");
         }
 
         List<TimecardBreak> breaks = shift.getBreaks();
         if (breaks != null) {
             for (TimecardBreak br : breaks) {
-                if (br.getEndTime() == null) {
-                    br.setEndTime(LocalDateTime.now());
+                if (br.endTimeValue() == null) {
+                    br.setEndTimeUtc(Instant.now());
                 }
             }
         }
 
-        shift.setClockOutTime(LocalDateTime.now());
+        shift.setClockOutTimeUtc(Instant.now());
         return toResponse(shiftRepository.save(shift));
     }
 
@@ -365,7 +369,7 @@ public class TimecardService {
         TimecardShift shift = shiftRepository.findByIdAndShopId(shiftId, sessionInfo.shopId())
                 .orElseThrow(() -> new RuntimeException("Shift not found"));
 
-        if (shift.getClockOutTime() != null) {
+        if (shift.clockOutTimeValue() != null) {
             throw new RuntimeException("Shift already ended");
         }
 
@@ -375,7 +379,7 @@ public class TimecardService {
 
         boolean hasOpenBreak = shift.getBreaks()
                 .stream()
-                .anyMatch(b -> b.getEndTime() == null);
+                .anyMatch(b -> b.endTimeValue() == null);
 
         if (hasOpenBreak) {
             throw new RuntimeException("Break already started");
@@ -383,7 +387,7 @@ public class TimecardService {
 
         TimecardBreak br = TimecardBreak.builder()
                 .shift(shift)
-                .startTime(LocalDateTime.now())
+                .startTimeUtc(Instant.now())
                 .build();
 
         shift.getBreaks().add(br);
@@ -399,7 +403,7 @@ public class TimecardService {
         TimecardBreak br = breakRepository.findFirstByShiftIdAndEndTimeIsNullOrderByStartTimeDesc(shiftId)
                 .orElseThrow(() -> new RuntimeException("No active break"));
 
-        br.setEndTime(LocalDateTime.now());
+        br.setEndTimeUtc(Instant.now());
         breakRepository.save(br);
 
         TimecardShift reloaded = shiftRepository.findByIdAndShopId(shiftId, sessionInfo.shopId())
@@ -449,15 +453,15 @@ public class TimecardService {
                 .shopId(shift.getShopId())
                 .shopCode(shift.getShopCode())
                 .workDate(shift.getWorkDate() != null ? shift.getWorkDate().toString() : null)
-                .clockInTime(shift.getClockInTime() != null ? shift.getClockInTime().toString() : null)
-                .clockOutTime(shift.getClockOutTime() != null ? shift.getClockOutTime().toString() : null)
+                .clockInTime(shift.clockInTimeValue())
+                .clockOutTime(shift.clockOutTimeValue())
                 .note(shift.getNote())
                 .breaks(
                         breaks.stream()
                                 .map(br -> TimecardShiftResponse.BreakDto.builder()
                                         .id(br.getId())
-                                        .startTime(br.getStartTime() != null ? br.getStartTime().toString() : null)
-                                        .endTime(br.getEndTime() != null ? br.getEndTime().toString() : null)
+                                        .startTime(br.startTimeValue())
+                                        .endTime(br.endTimeValue())
                                         .build())
                                 .toList()
                 )

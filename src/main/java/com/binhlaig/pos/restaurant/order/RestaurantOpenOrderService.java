@@ -27,7 +27,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
@@ -465,7 +465,7 @@ public class RestaurantOpenOrderService {
     }
 
     private String generateOrderNo() {
-        return "RO-" + LocalDateTime.now().format(ORDER_NO_FORMAT);
+        return "RO-" + ORDER_NO_FORMAT.withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.now());
     }
 
     private String toJson(List<String> modifiers) {

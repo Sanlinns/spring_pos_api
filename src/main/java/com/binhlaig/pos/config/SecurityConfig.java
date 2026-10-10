@@ -249,7 +249,14 @@ public class SecurityConfig {
 
                 .exceptionHandling(e -> e
                         .authenticationEntryPoint((req, res, ex) ->
-                                res.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Unauthorized")
+                                {
+                                    if (req.getRequestURI().startsWith("/api/calendar/")) {
+                                        com.binhlaig.pos.calendar.CalendarEntrySecurityError.unauthorized(
+                                                req, res, "UNAUTHORIZED", "Unauthorized");
+                                    } else {
+                                        res.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Unauthorized");
+                                    }
+                                }
                         )
                 )
 

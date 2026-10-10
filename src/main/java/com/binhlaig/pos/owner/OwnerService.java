@@ -75,7 +75,7 @@ public class OwnerService {
             shop.setAddress(address);
         }
 
-        shop.setUpdatedAt(OffsetDateTime.now());
+        shop.setUpdatedAt(OffsetDateTime.now(java.time.ZoneOffset.UTC));
         shopRepository.save(shop);
         try {
             userRepository.saveAndFlush(owner);
@@ -105,7 +105,7 @@ public class OwnerService {
 
         Long immutableShopId = owner.getShopId();
         shop.setShopCode(newCode);
-        shop.setUpdatedAt(OffsetDateTime.now());
+        shop.setUpdatedAt(OffsetDateTime.now(java.time.ZoneOffset.UTC));
         try {
             shopRepository.saveAndFlush(shop);
         } catch (DataIntegrityViolationException ex) {

@@ -19,7 +19,7 @@ public class SessionCookies {
     @Value("${app.session.cookie-secure:true}") private boolean secure;
     @Value("${app.session.cookie-same-site:Lax}") private String sameSite;
     @Value("${app.session.cookie-path:/api/auth}") private String path;
-    @Value("${app.session.refresh-ttl-seconds:2592000}") private long ttl;
+    @Value("${app.session.refresh-ttl-seconds:64800}") private long ttl;
     @Value("${app.cors.allowed-origins:}") private String origins;
     private Set<String> allowed;
 
@@ -42,10 +42,10 @@ public class SessionCookies {
         return Arrays.stream(request.getCookies()).filter(c -> NAME.equals(c.getName())).map(jakarta.servlet.http.Cookie::getValue).findFirst().orElse(null);
     }
     public void write(HttpServletResponse response, String raw) {
-        write(response, raw, java.time.OffsetDateTime.now().plusSeconds(ttl));
+        write(response, raw, java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).plusSeconds(ttl));
     }
     public void write(HttpServletResponse response, String raw, java.time.OffsetDateTime expiresAt) {
-        long remaining = Math.max(0, java.time.Duration.between(java.time.OffsetDateTime.now(), expiresAt).getSeconds());
+        long remaining = Math.max(0, java.time.Duration.between(java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC), expiresAt).getSeconds());
         response.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from(NAME, raw == null ? "" : raw)
                 .httpOnly(true).secure(secure).sameSite(sameSite).path(path).maxAge(raw == null ? 0 : remaining).build().toString());
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");

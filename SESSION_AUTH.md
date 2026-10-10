@@ -15,11 +15,11 @@ Flyway applies V28 through the existing startup configuration. Existing migratio
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `JWT_SECRET` | Existing required setting | Base64 HMAC key, at least 32 decoded bytes |
-| `JWT_EXPIRATION_MS` | `900000` | Access token lifetime: 15 minutes |
-| `REFRESH_TOKEN_TTL_SECONDS` | `2592000` | Absolute session lifetime: 30 days |
-| `SESSION_COOKIE_SECURE` | `true` | Set `false` only for local HTTP development |
-| `SESSION_COOKIE_SAME_SITE` | `Lax` | `Lax`, `Strict`, or `None`; `None` requires Secure |
-| `SESSION_COOKIE_PATH` | `/api/auth` | Must cover the auth routes; host-only cookie, no Domain attribute |
+| `APP_JWT_EXPIRATION_MS` | `900000` | Access token lifetime: 15 minutes |
+| `APP_SESSION_REFRESH_TTL_SECONDS` | `64800` | Absolute session lifetime: 18 hours |
+| `APP_SESSION_COOKIE_SECURE` | `true` | Set `false` only for local HTTP development |
+| `APP_SESSION_COOKIE_SAME_SITE` | `Lax` | `Lax`, `Strict`, or `None`; `None` requires Secure |
+| `APP_SESSION_COOKIE_PATH` | `/api/auth` | Must cover the auth routes; host-only cookie, no Domain attribute |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:3000` in application.properties | Comma-separated exact browser origins, without trailing slash; no wildcard or `null` |
 | `FRONTEND_URL` | `http://localhost:3000` | Existing password-reset email frontend URL, unchanged |
 
@@ -53,7 +53,7 @@ Login and refresh return the existing AuthResponse shape (values below are illus
 
 ```http
 HTTP/1.1 200 OK
-Set-Cookie: pos_refresh=<opaque-value>; Path=/api/auth; Max-Age=2591999; Secure; HttpOnly; SameSite=Lax
+Set-Cookie: pos_refresh=<opaque-value>; Path=/api/auth; Max-Age=64799; Secure; HttpOnly; SameSite=Lax
 Cache-Control: no-store
 ```
 
@@ -113,8 +113,14 @@ Authorization: Bearer <owner-access-token>
     "accountId":7,
     "deviceId":"05d3b8e5-eacc-4bf0-9cd4-c38b2140cd20",
     "deviceName":"Front desk Chrome",
-    "expiresAt":"2026-11-01T00:00:00Z",
-    "lastSeenAt":"2026-10-02T00:00:00Z"
+    "expiresAt":"2026-10-02T18:00:00Z",
+    "lastSeenAt":"2026-10-02T00:00:00Z",
+    "createdAt":"2026-10-02T00:00:00Z",
+    "ipAddress":"203.0.113.10",
+    "countryCode":"JP",
+    "region":"Tokyo",
+    "city":"Tokyo",
+    "userAgent":"Mozilla/5.0 ..."
   }
 ]
 ```
@@ -195,3 +201,29 @@ Changed/new files for this implementation (paths relative to this repository):
 - `SESSION_AUTH.md` (new)
 
 Pre-existing local modifications were preserved, including `application.yml`, which this implementation did not edit. No AGENTS.md was found in this repository or the inspected parent directories.
+
+## POS device metadata (V30)
+
+V30 adds IP, country, region, city and User-Agent. Device responses include these fields and createdAt. Login and successful refresh resolve CF-Connecting-IP, first X-Forwarded-For, X-Real-IP, then remote address. CF-IPCountry and optional X-Geo-Region/X-Geo-City provide approximate network location without external APIs. Missing refresh metadata preserves previous values.
+
+Restrict backend ingress to trusted Cloudflare/Nginx proxies that strip or overwrite client-supplied forwarding and geo headers. Never forward arbitrary browser headers as trusted metadata. Session expiration stays fixed at login plus 64800 seconds. Remove the obsolete access-token minutes setting from deployment environments. Configure APP_JWT_SECRET with a random Base64 key (at least 32 decoded bytes) and exact CORS_ALLOWED_ORIGINS. Revoke/replace the exposed mail credential with the provider; removing it from the example does not erase Git history.
+
+Verification on 2026-10-05: `mvnw.cmd test` passed with 109 tests, 0 failures/errors, 15 skipped stock database tests (STOCK_TEST_URL unset). All 21 session integration tests and 4 metadata/configuration unit tests passed. Tests used an isolated PostgreSQL 16 session_test container on port 55438. The full application smoke test used the same disposable datasource with Flyway disabled and create-drop; the session suite explicitly applied V28?V30 after baselining at V27. No production database or local .env was modified.
+
+## Optional browser location (V31)
+
+LoginRequest and StaffLoginRequest accept optional latitude, longitude and locationAccuracy. Invalid, incomplete or non-finite coordinates are ignored; ordinary password/account/shop validation still applies. GPS coordinates are display/audit metadata only. Geolocation is requested once during submitted browser login, with permission-denied/unsupported/timeouts returning null. There is no GPS polling or refresh-time permission request.
+
+V31__add_login_session_browser_location.sql adds latitude, longitude, location_accuracy, country, district, location_source and location_updated_at. It reuses V30 region/city, and adds network_region/network_city so IP/proxy location survives GPS preference. Existing rows are backfilled as IP or NONE. GPS values and readable address are preserved during refresh; network IP/country code/region/city and User-Agent still update. Absolute 18-hour expiration is unchanged.
+
+ReverseGeocodingService has an optional Nominatim-compatible implementation. Set APP_LOCATION_REVERSE_GEOCODING_URL to a provisioned endpoint including its reverse path. APP_LOCATION_REVERSE_GEOCODING_API_KEY is an optional Bearer credential; APP_LOCATION_REVERSE_GEOCODING_USER_AGENT identifies the client. APP_LOCATION_REVERSE_GEOCODING_TIMEOUT_MS defaults to 1200 and is clamped to 100?2000 ms. No endpoint/key is invented and blank URL makes no external call. Configure a provider appropriate for production volume, consent and data-processing requirements; coordinates are disclosed to that provider only when configured. Provider HTTP/timeout/JSON errors never block authentication: GPS coordinates/source are retained and address can remain null. No names are hardcoded. Response fields follow https://nominatim.org/release-docs/latest/api/Reverse/.
+
+The owner dashboard and POS owner login continue through NextAuth. A request-scoped server cookie bridge copies only the backend HttpOnly pos_refresh Set-Cookie into the browser response. Same-origin POST refresh/staff-login routes enforce the configured exact APP_FRONTEND_ORIGIN before forwarding to Spring. GPS does not run during refresh. Configure APP_FRONTEND_ORIGIN separately for each app, ensure those exact origins are allowed by backend CORS_ALLOWED_ORIGINS, and use HTTPS with Secure cookies in production. Both Next.js and Spring ingress must be restricted to a proxy that strips/overwrites forwarding/geo headers.
+
+The inspected POS staff selector uses owner authentication and a staff-ID lookup, not password-based STAFF login. That workflow is preserved. Both frontends expose lib/device-session-login.ts loginStaff for a password-based STAFF login screen, using stable pos_device_id, optional GPS, credentials include and the same-origin cookie proxy; it does not change the existing selector into another authentication system.
+
+Settings > Devices displays deduplicated district/city/region/country, GPS accuracy or network-location labeling, a permission/privacy note, current-browser badges and existing revoke confirmation/toasts. A GPS fix without a provider address is labeled as recorded with place name unavailable.
+
+Verification: mvnw.cmd test passed with 117 tests, 0 failures/errors, 15 skipped stock database tests (102 passed; all 25 session integration tests passed). V28?V31 ran against isolated PostgreSQL 16. Both npm run build commands passed; owner dashboard tsc --noEmit passed. POS full npm run lint reports 30 errors/65 warnings in unrelated existing files; lint of every changed POS file passed. 24 frontend helper/cookie behavior checks and live Next.js cookie-bridge checks passed for both built apps against a local mock backend. No production database, real geocoder or actual browser permission prompt was used.
+
+Repeat helper checks: node scripts/verify-device-location.cjs <dashboard-project-directory> <pos-project-directory>. Repeat local Next.js proxy integration after npm run build: node scripts/verify-session-cookie-bridge.cjs <dashboard-project-directory> <pos-project-directory>. These use test-only credentials, ports 18081/18031/18032, and never print refresh tokens.

@@ -17,7 +17,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDateTime;
+
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
@@ -120,7 +120,7 @@ public class KitchenService {
     }
 
     private String generateTicketNo() {
-        return "KT-" + LocalDateTime.now().format(TICKET_NO_FORMAT);
+        return "KT-" + TICKET_NO_FORMAT.withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.now());
     }
 
     private KitchenTicketStatus parseTicketStatus(String value) {

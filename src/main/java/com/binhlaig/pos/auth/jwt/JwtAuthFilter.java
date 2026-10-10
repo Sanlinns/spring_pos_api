@@ -72,6 +72,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
             if (subject == null || subject.isBlank()) {
                 reject(
+                        request,
                         response,
                         "INVALID_TOKEN",
                         "Invalid token."
@@ -98,6 +99,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
                 if (!authenticated) {
                     reject(
+                            request,
                             response,
                             "INVALID_TOKEN",
                             "Invalid token or account is unavailable. "
@@ -108,6 +110,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             }
         } catch (ExpiredJwtException ex) {
             reject(
+                    request,
                     response,
                     "TOKEN_EXPIRED",
                     "Token expired. Please sign in again."
@@ -117,6 +120,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                  | IllegalArgumentException
                  | UsernameNotFoundException ex) {
             reject(
+                    request,
                     response,
                     "INVALID_TOKEN",
                     "Invalid token. Please sign in again."
@@ -274,7 +278,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                     ShopStatus status = shop.getStatus();
 
                     return status != null
-                            && (shop.getSubscriptionEndDate() == null || !shop.getSubscriptionEndDate().isBefore(java.time.LocalDate.now()))
+                            && (shop.getSubscriptionEndDate() == null || !shop.getSubscriptionEndDate().isBefore(java.time.LocalDate.now(java.time.ZoneId.of(shop.getTimezone()))))
                             && status != ShopStatus.SUSPENDED
                             && status != ShopStatus.CANCELLED
                             && status != ShopStatus.EXPIRED;
@@ -296,11 +300,17 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     }
 
     private void reject(
+            HttpServletRequest request,
             HttpServletResponse response,
             String error,
             String message
     ) throws IOException {
         SecurityContextHolder.clearContext();
+
+        if (request.getRequestURI().startsWith("/api/calendar/")) {
+            com.binhlaig.pos.calendar.CalendarEntrySecurityError.unauthorized(request, response, error, message);
+            return;
+        }
 
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
         response.setContentType("application/json");

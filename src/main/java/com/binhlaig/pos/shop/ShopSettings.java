@@ -57,7 +57,7 @@ public class ShopSettings {
 
     @PrePersist
     void onCreate() {
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(java.time.ZoneOffset.UTC);
 
         if (currencyCode == null || currencyCode.isBlank()) {
             currencyCode = "MMK";
@@ -85,6 +85,6 @@ public class ShopSettings {
 
     @PreUpdate
     void onUpdate() {
-        updatedAt = OffsetDateTime.now();
+        updatedAt = OffsetDateTime.now(java.time.ZoneOffset.UTC);
     }
 }

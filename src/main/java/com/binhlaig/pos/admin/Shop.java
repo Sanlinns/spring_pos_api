@@ -24,6 +24,21 @@ public class Shop {
     @Column(name = "shop_name", nullable = false, length = 180)
     private String shopName;
 
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 32, columnDefinition = "varchar(32) default 'MYANMAR'")
+    private ShopRegion region = ShopRegion.MYANMAR;
+
+    @Builder.Default
+    @Column(nullable = false, length = 64, columnDefinition = "varchar(64) default 'Asia/Yangon'")
+    private String timezone = com.binhlaig.pos.common.ShopTime.DEFAULT_TIMEZONE;
+
+    @PrePersist
+    @PreUpdate
+    void validateTimezone() {
+        com.binhlaig.pos.common.ShopTime.validate(timezone);
+    }
+
     @Column(columnDefinition = "text")
     private String address;
 

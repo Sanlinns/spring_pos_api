@@ -5,6 +5,7 @@
 //
 //import java.math.BigDecimal;
 //import java.time.LocalDateTime;
+//import java.time.Instant;
 //import java.util.ArrayList;
 //import java.util.List;
 //
@@ -116,6 +117,7 @@ import lombok.*;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -200,6 +202,15 @@ public class PosReceipt {
     @Column(name = "created_at")
     private LocalDateTime createdAt;
 
+    @Column(name = "created_at_utc", columnDefinition = "timestamptz")
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Instant createdAtUtc;
+
+    @com.fasterxml.jackson.annotation.JsonGetter("createdAt")
+    public String createdAtValue() {
+        return createdAtUtc != null ? createdAtUtc.toString() : (createdAt == null ? null : createdAt.toString());
+    }
+
     @Builder.Default
     @OneToMany(
             mappedBy = "receipt",
@@ -210,7 +221,10 @@ public class PosReceipt {
 
     @PrePersist
     void prePersist() {
-        if (createdAt == null) createdAt = LocalDateTime.now();
+        if (createdAt == null) {
+            if (createdAtUtc == null) createdAtUtc = Instant.now();
+            createdAt = LocalDateTime.ofInstant(createdAtUtc, java.time.ZoneOffset.UTC);
+        }
         if (status == null || status.isBlank()) status = "COMPLETED";
 
         if (subtotal == null) subtotal = BigDecimal.ZERO;

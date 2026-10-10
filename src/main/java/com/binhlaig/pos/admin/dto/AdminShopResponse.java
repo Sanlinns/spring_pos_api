@@ -1,5 +1,7 @@
 package com.binhlaig.pos.admin.dto;
 
+import com.binhlaig.pos.admin.ShopRegion;
+
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 
@@ -16,6 +18,8 @@ public record AdminShopResponse(
         String suspendedReason,
         OffsetDateTime suspendedAt,
         OffsetDateTime createdAt,
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+        ShopRegion region,
+        String timezone
 ) {
 }

@@ -25,7 +25,7 @@ public class ShopSettingsService {
         ShopSettings settings = shopSettingsRepository.findByShopId(loginUser.getShopId())
                 .orElseGet(() -> createDefaultSettings(loginUser));
 
-        return toResponse(settings);
+        return toResponse(settings, loginUser.shop().getRegion());
     }
 
     public ShopSettingsResponse updateSettings(
@@ -49,39 +49,8 @@ public class ShopSettingsService {
             settings.setPhone(request.phone().trim());
         }
 
-        if (request.currencyCode() != null && !request.currencyCode().isBlank()) {
-            settings.setCurrencyCode(request.currencyCode().trim().toUpperCase());
-        }
-
-        if (request.currencySymbol() != null && !request.currencySymbol().isBlank()) {
-            settings.setCurrencySymbol(request.currencySymbol().trim());
-        }
-
-        if (request.currencyDecimalDigits() != null) {
-            int digits = request.currencyDecimalDigits();
-
-            if (digits < 0 || digits > 4) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "currencyDecimalDigits must be between 0 and 4"
-                );
-            }
-
-            settings.setCurrencyDecimalDigits(digits);
-        }
-
-        if (request.currencyPosition() != null && !request.currencyPosition().isBlank()) {
-            String position = request.currencyPosition().trim().toUpperCase();
-
-            if (!position.equals("BEFORE") && !position.equals("AFTER")) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "currencyPosition must be BEFORE or AFTER"
-                );
-            }
-
-            settings.setCurrencyPosition(position);
-        }
+        // Normalize conflicting client values against the authenticated shop.
+        RegionCurrency.forRegion(loginUser.shop().getRegion()).apply(settings);
 
         if (request.taxPercent() != null) {
             BigDecimal tax = request.taxPercent();
@@ -97,7 +66,7 @@ public class ShopSettingsService {
         }
 
         ShopSettings saved = shopSettingsRepository.save(settings);
-        return toResponse(saved);
+        return toResponse(saved, loginUser.shop().getRegion());
     }
 
     private ShopSettings createDefaultSettings(AccountContextService.Context user) {
@@ -107,28 +76,27 @@ public class ShopSettingsService {
                 .shopName(user.getShopName())
                 .address(user.getAddress())
                 .phone(null)
-                .currencyCode("MMK")
-                .currencySymbol("Ks")
-                .currencyDecimalDigits(0)
-                .currencyPosition("BEFORE")
                 .taxPercent(BigDecimal.ZERO)
                 .build();
 
+        RegionCurrency.forRegion(user.shop().getRegion()).apply(settings);
         return shopSettingsRepository.save(settings);
     }
 
-    private ShopSettingsResponse toResponse(ShopSettings s) {
+    private ShopSettingsResponse toResponse(ShopSettings s, com.binhlaig.pos.admin.ShopRegion region) {
+        var currency = RegionCurrency.forRegion(region);
         return new ShopSettingsResponse(
                 s.getShopId(),
                 s.getShopCode(),
                 s.getShopName(),
                 s.getAddress(),
                 s.getPhone(),
-                s.getCurrencyCode(),
-                s.getCurrencySymbol(),
-                s.getCurrencyDecimalDigits(),
-                s.getCurrencyPosition(),
-                s.getTaxPercent()
+                currency.code(),
+                currency.symbol(),
+                currency.digits(),
+                currency.position(),
+                s.getTaxPercent(),
+                region
         );
     }
 }

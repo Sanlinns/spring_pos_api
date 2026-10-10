@@ -93,6 +93,7 @@ import org.springframework.web.multipart.MultipartFile;
 public class AuthController {
 
     private final AuthService service;
+    private final com.binhlaig.pos.auth.session.ClientMetadataResolver metadataResolver;
     private final PasswordResetService passwordResetService;
     private final com.binhlaig.pos.auth.session.SessionCookies cookies;
     private final com.binhlaig.pos.auth.session.SessionService sessions;
@@ -126,7 +127,7 @@ public class AuthController {
             @RequestHeader("X-Device-ID") String deviceId, @RequestHeader("X-Device-Name") String deviceName,
             jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) {
         cookies.requireOrigin(request);
-        var result = service.login(req, deviceId, deviceName);
+        var result = service.login(req, deviceId, deviceName, metadataResolver.resolve(request));
         cookies.write(response, result.refreshToken(), result.sessionExpiresAt());
         return result.response();
     }
@@ -136,7 +137,7 @@ public class AuthController {
             @RequestHeader("X-Device-ID") String deviceId, @RequestHeader("X-Device-Name") String deviceName,
             jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) {
         cookies.requireOrigin(request);
-        var result = service.staffLogin(req, deviceId, deviceName);
+        var result = service.staffLogin(req, deviceId, deviceName, metadataResolver.resolve(request));
         cookies.write(response, result.refreshToken(), result.sessionExpiresAt());
         return result.response();
     }
@@ -145,7 +146,7 @@ public class AuthController {
     public AuthResponse refresh(jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) {
         cookies.requireOrigin(request);
         try {
-            var result = service.refresh(cookies.read(request));
+            var result = service.refresh(cookies.read(request), metadataResolver.resolve(request));
             cookies.write(response, result.refreshToken(), result.sessionExpiresAt());
             return result.response();
         } catch (com.binhlaig.pos.auth.session.SessionService.InvalidRefresh ex) {

@@ -18,7 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 
@@ -85,7 +85,7 @@ public class PosReceiptService {
                 .createdByRole(userInfo.getRole())
 
                 .status("COMPLETED")
-                .createdAt(LocalDateTime.now())
+                .createdAtUtc(java.time.Instant.now())
                 .build();
 
         int line = 0;
@@ -106,7 +106,7 @@ public class PosReceiptService {
                 .receiptNo(saved.getReceiptNo())
                 .status(saved.getStatus())
                 .grandTotal(saved.getGrandTotal())
-                .createdAt(saved.getCreatedAt())
+                .createdAt(saved.createdAtValue())
                 .build();
     }
 
@@ -256,7 +256,7 @@ public class PosReceiptService {
                 .createdByRole(receipt.getCreatedByRole())
 
                 .status(receipt.getStatus())
-                .createdAt(receipt.getCreatedAt())
+                .createdAt(receipt.createdAtValue())
 
                 .items(
                         receipt.getItems() == null
@@ -285,8 +285,7 @@ public class PosReceiptService {
     }
 
     private String generateReceiptNo() {
-        String time = LocalDateTime.now()
-                .format(DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS"));
+        String time = DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS").withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.now());
 
         return "R-" + time + "-" + java.util.UUID.randomUUID();
     }

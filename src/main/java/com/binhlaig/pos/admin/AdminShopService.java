@@ -82,6 +82,7 @@ public class AdminShopService {
             String shopName,
             String address,
             String businessType,
+            ShopRegion region,
             String status,
             String subscriptionPlan,
             Integer subscriptionDays,
@@ -99,6 +100,9 @@ public class AdminShopService {
         String planCode = defaultText(subscriptionPlan, "TRIAL").toUpperCase();
         int days = subscriptionDays == null || subscriptionDays <= 0 ? 14 : subscriptionDays;
         Role parsedRole = parseOwnerRole(role);
+        if (region == null) {
+            throw new ResponseStatusException(BAD_REQUEST, "Region is required");
+        }
 
         if (cleanEmail.length() > 255 || !EMAIL_PATTERN.matcher(cleanEmail).matches()) {
             throw new ResponseStatusException(BAD_REQUEST, "Email must be valid and at most 255 characters");
@@ -125,8 +129,8 @@ public class AdminShopService {
             throw new ResponseStatusException(CONFLICT, "Email already exists.");
         }
 
-        LocalDate today = LocalDate.now();
-        OffsetDateTime now = OffsetDateTime.now();
+        LocalDate today = LocalDate.now(java.time.ZoneId.of(com.binhlaig.pos.common.ShopTime.DEFAULT_TIMEZONE));
+        OffsetDateTime now = OffsetDateTime.now(java.time.ZoneOffset.UTC);
 
         Shop shop = Shop.builder()
                 .id(shopId)
@@ -134,6 +138,8 @@ public class AdminShopService {
                 .shopName(cleanShopName)
                 .address(cleanAddress)
                 .businessType(parsedBusinessType.name())
+                .region(region)
+                .timezone(region.getTimezone())
                 .status(parsedStatus)
                 .subscriptionPlan(planCode)
                 .subscriptionStartDate(today)
@@ -175,7 +181,9 @@ public class AdminShopService {
                 shop.getId(),
                 shop.getShopCode(),
                 shop.getShopName(),
-                shop.getAddress()
+                shop.getAddress(),
+                shop.getRegion(),
+                shop.getTimezone()
         );
     }
 
@@ -193,7 +201,7 @@ public class AdminShopService {
         Shop shop = findShop(shopId);
         shop.setStatus(ShopStatus.SUSPENDED);
         shop.setSuspendedReason(resolveSuspendReason(request));
-        shop.setSuspendedAt(OffsetDateTime.now());
+        shop.setSuspendedAt(OffsetDateTime.now(java.time.ZoneOffset.UTC));
         return toResponse(touchAndSave(shop));
     }
 
@@ -213,8 +221,8 @@ public class AdminShopService {
         }
 
         LocalDate baseDate = shop.getSubscriptionEndDate();
-        if (baseDate == null || baseDate.isBefore(LocalDate.now())) {
-            baseDate = LocalDate.now();
+        if (baseDate == null || baseDate.isBefore(LocalDate.now(java.time.ZoneId.of(shop.getTimezone())))) {
+            baseDate = LocalDate.now(java.time.ZoneId.of(shop.getTimezone()));
         }
 
         shop.setSubscriptionEndDate(baseDate.plusDays(days));
@@ -230,7 +238,7 @@ public class AdminShopService {
 
         Shop shop = findShop(shopId);
         int days = resolveDays(request.days());
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(java.time.ZoneId.of(shop.getTimezone()));
 
         shop.setSubscriptionPlan(request.plan().trim().toUpperCase());
         if (shop.getSubscriptionStartDate() == null) {
@@ -247,7 +255,7 @@ public class AdminShopService {
     }
 
     private Shop touchAndSave(Shop shop) {
-        shop.setUpdatedAt(OffsetDateTime.now());
+        shop.setUpdatedAt(OffsetDateTime.now(java.time.ZoneOffset.UTC));
         return shopRepository.save(shop);
     }
 
@@ -265,7 +273,9 @@ public class AdminShopService {
                 shop.getSuspendedReason(),
                 shop.getSuspendedAt(),
                 shop.getCreatedAt(),
-                shop.getUpdatedAt()
+                shop.getUpdatedAt(),
+                shop.getRegion(),
+                shop.getTimezone()
         );
     }
 

@@ -48,6 +48,8 @@ public class MeService {
     private final PosReceiptRepository receiptRepository;
     private final ShopFeatureRepository shopFeatureRepository;
     private final com.binhlaig.pos.auth.session.SessionStore sessions;
+    private final com.binhlaig.pos.common.ShopTime shopTime;
+    private final com.binhlaig.pos.auth.AccountContextService accounts;
 
     @Transactional(readOnly = true)
     public MeProfileResponse getProfile(Authentication authentication) {
@@ -72,8 +74,8 @@ public class MeService {
 
     @Transactional(readOnly = true)
     public MyShopResponse getMyShop(Authentication authentication) {
-        User user = resolveCurrentUser(authentication);
-        return toShopResponse(user, findShop(user).orElse(null));
+        // Both owners and staff need their authenticated shop's display timezone.
+        return toShopResponse(null, accounts.resolve(authentication).shop());
     }
 
     @Transactional
@@ -89,13 +91,16 @@ public class MeService {
         Optional<Shop> shopOptional = findShop(user);
         if (shopOptional.isPresent()) {
             Shop shop = shopOptional.get();
+            if (request != null && request.getTimezone() != null) {
+                shop.setTimezone(com.binhlaig.pos.common.ShopTime.validate(request.getTimezone()));
+            }
             if (shopName != null) {
                 shop.setShopName(shopName);
             }
             if (address != null) {
                 shop.setAddress(address);
             }
-            shop.setUpdatedAt(OffsetDateTime.now());
+            shop.setUpdatedAt(OffsetDateTime.now(java.time.ZoneOffset.UTC));
             shopRepository.save(shop);
         }
 
@@ -160,6 +165,8 @@ public class MeService {
             return MyShopResponse.builder()
                     .shopId(shop.getId())
                     .shopCode(shop.getShopCode())
+                    .timezone(shop.getTimezone())
+                    .region(shop.getRegion())
                     .shopName(shop.getShopName())
                     .address(shop.getAddress())
                     .businessType(shop.getBusinessType())
@@ -169,6 +176,7 @@ public class MeService {
                     .build();
         }
         return MyShopResponse.builder()
+                .timezone(com.binhlaig.pos.common.ShopTime.DEFAULT_TIMEZONE)
                 .shopId(user.getShopId())
                 .shopCode(user.getShopCode())
                 .shopName(user.getShopName())
@@ -260,14 +268,15 @@ public class MeService {
         if (shopId == null) {
             return PlanUsageDto.builder().staffCount(0).productCount(0).receiptCount(0).deviceCount(0).build();
         }
-        YearMonth month = YearMonth.now();
+        java.time.ZoneId zone = shopTime.zone(shopId);
+        YearMonth month = YearMonth.now(zone);
         LocalDateTime start = month.atDay(1).atStartOfDay();
         LocalDateTime end = month.plusMonths(1).atDay(1).atStartOfDay();
         return PlanUsageDto.builder()
                 .deviceCount(sessions.activeDevices(shopId))
                 .staffCount(toIntCount(staffRepository.countByShopId(shopId)))
                 .productCount(toIntCount(productRepository.countByShopId(shopId)))
-                .receiptCount(toIntCount(receiptRepository.countByShopIdAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(shopId, start, end)))
+                .receiptCount(toIntCount(receiptRepository.countEventsDuring(shopId, start.atZone(zone).toInstant(), end.atZone(zone).toInstant(), start, end)))
                 .build();
     }
 

@@ -1,6 +1,8 @@
 
 package com.binhlaig.pos.auth;
 
+import com.binhlaig.pos.auth.session.ClientMetadata;
+
 import com.binhlaig.pos.admin.PlanLimitService;
 import com.binhlaig.pos.admin.Shop;
 import com.binhlaig.pos.admin.ShopRepository;
@@ -181,9 +183,9 @@ public class AuthService {
                 .businessType(businessType.name())
                 .status(ShopStatus.TRIAL)
                 .subscriptionPlan("TRIAL")
-                .subscriptionStartDate(LocalDate.now())
-                .subscriptionEndDate(LocalDate.now().plusDays(14))
-                .updatedAt(OffsetDateTime.now())
+                .subscriptionStartDate(LocalDate.now(java.time.ZoneId.of(com.binhlaig.pos.common.ShopTime.DEFAULT_TIMEZONE)))
+                .subscriptionEndDate(LocalDate.now(java.time.ZoneId.of(com.binhlaig.pos.common.ShopTime.DEFAULT_TIMEZONE)).plusDays(14))
+                .updatedAt(OffsetDateTime.now(java.time.ZoneOffset.UTC))
                 .build();
 
         return shopRepository.save(shop);
@@ -202,6 +204,11 @@ public class AuthService {
 
     @Transactional
     public LoginResult login(LoginRequest req, String deviceId, String deviceName) {
+        return login(req, deviceId, deviceName, ClientMetadata.EMPTY);
+    }
+
+    @Transactional
+    public LoginResult login(LoginRequest req, String deviceId, String deviceName, ClientMetadata metadata) {
         String username = req.username() == null ? "" : req.username().trim();
         String password = req.password() == null ? "" : req.password();
         String requestShopCode = req.shopCode() == null ? "" : req.shopCode().trim().toUpperCase();
@@ -232,7 +239,8 @@ public class AuthService {
             throw new RuntimeException("Invalid shop code");
         }
 
-        var issued = sessions.create("USER", user.getId(), user.getShopId(), deviceId, deviceName);
+        var issued = sessions.create("USER", user.getId(), user.getShopId(), deviceId, deviceName, metadata,
+                com.binhlaig.pos.auth.session.DeviceLocation.from(req.latitude(), req.longitude(), req.locationAccuracy()));
         return new LoginResult(userResponse(user, issued.session().id().toString()), issued.refreshToken(), issued.session().expiresAt());
     }
 
@@ -246,6 +254,7 @@ public class AuthService {
                 .username(user.getUsername())
                 .role(user.getRole().name())
                 .shopId(user.getShopId())
+                .region(planLimitService.findShop(user.getShopId()).getRegion())
                 .shopCode(user.getShopCode())
                 .businessType(businessTypeName(user))
                 .imageUrl(user.getImageUrl())
@@ -259,6 +268,11 @@ public class AuthService {
 
     @Transactional
     public LoginResult staffLogin(StaffLoginRequest req, String deviceId, String deviceName) {
+        return staffLogin(req, deviceId, deviceName, ClientMetadata.EMPTY);
+    }
+
+    @Transactional
+    public LoginResult staffLogin(StaffLoginRequest req, String deviceId, String deviceName, ClientMetadata metadata) {
         String shopCode = req.getShopCode() == null ? "" : req.getShopCode().trim().toUpperCase();
         Long staffId = req.getStaffId();
         String password = req.getPassword() == null ? "" : req.getPassword();
@@ -301,14 +315,20 @@ public class AuthService {
             throw new RuntimeException("Staff does not belong to this shop");
         }
 
-        var issued = sessions.create("STAFF", staff.getId(), staff.getShopId(), deviceId, deviceName);
+        var issued = sessions.create("STAFF", staff.getId(), staff.getShopId(), deviceId, deviceName, metadata,
+                com.binhlaig.pos.auth.session.DeviceLocation.from(req.getLatitude(), req.getLongitude(), req.getLocationAccuracy()));
         return new LoginResult(staffResponse(staff, user, issued.session().id().toString()), issued.refreshToken(), issued.session().expiresAt());
     }
 
     // Keep rotation and response construction atomic. Both boundaries commit replay revocation.
     @Transactional(noRollbackFor = com.binhlaig.pos.auth.session.SessionService.RefreshReplay.class)
     public LoginResult refresh(String rawToken) {
-        var issued = sessions.refresh(rawToken);
+        return refresh(rawToken, ClientMetadata.EMPTY);
+    }
+
+    @Transactional(noRollbackFor = com.binhlaig.pos.auth.session.SessionService.RefreshReplay.class)
+    public LoginResult refresh(String rawToken, ClientMetadata metadata) {
+        var issued = sessions.refresh(rawToken, metadata);
         var session = issued.session();
         AuthResponse response;
         if ("USER".equals(session.accountType())) {
@@ -331,6 +351,7 @@ public class AuthService {
                 .username(staff.getFullName())
                 .role(staff.getRole())
                 .shopId(staff.getShopId())
+                .region(planLimitService.findShop(staff.getShopId()).getRegion())
                 .shopCode(staff.getShopCode())
                 .businessType(businessTypeName(user))
                 .staffId(staff.getStaffId())

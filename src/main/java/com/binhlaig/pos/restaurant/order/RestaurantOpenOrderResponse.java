@@ -6,7 +6,7 @@ import lombok.Builder;
 import lombok.Getter;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 
 @Getter
@@ -31,12 +31,12 @@ public class RestaurantOpenOrderResponse {
     private String paymentMethod;
     private BigDecimal cashReceived;
     private BigDecimal changeAmount;
-    private LocalDateTime paidAt;
+    private Instant paidAt;
     private Long shopId;
     private String shopCode;
     private String note;
-    private LocalDateTime createdAt;
-    private LocalDateTime updatedAt;
+    private Instant createdAt;
+    private Instant updatedAt;
     private List<RestaurantOpenOrderItemResponse> items;
 
     public static RestaurantOpenOrderResponse from(

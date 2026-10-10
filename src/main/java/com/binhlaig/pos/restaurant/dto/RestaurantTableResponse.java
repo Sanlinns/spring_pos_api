@@ -4,7 +4,7 @@ import com.binhlaig.pos.restaurant.entity.RestaurantTable;
 import lombok.Builder;
 import lombok.Getter;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 @Getter
 @Builder
@@ -19,8 +19,8 @@ public class RestaurantTableResponse {
     private String note;
     private Long shopId;
     private String shopCode;
-    private LocalDateTime createdAt;
-    private LocalDateTime updatedAt;
+    private Instant createdAt;
+    private Instant updatedAt;
 
     public static RestaurantTableResponse from(RestaurantTable table) {
         return RestaurantTableResponse.builder()

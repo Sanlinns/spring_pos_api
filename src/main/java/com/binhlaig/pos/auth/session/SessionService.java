@@ -29,7 +29,8 @@ public class SessionService {
     private final StaffRepository staff;
     private final EntityManager em;
     private final JwtService jwt;
-    @Value("${app.session.refresh-ttl-seconds:2592000}")
+    private final ReverseGeocodingService geocoding;
+    @Value("${app.session.refresh-ttl-seconds:64800}")
     private long ttlSeconds;
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -49,6 +50,16 @@ public class SessionService {
 
     @Transactional
     public Issued create(String type, Long accountId, Long shopId, String deviceId, String deviceName) {
+        return create(type, accountId, shopId, deviceId, deviceName, ClientMetadata.EMPTY);
+    }
+
+    @Transactional
+    public Issued create(String type, Long accountId, Long shopId, String deviceId, String deviceName, ClientMetadata metadata) {
+        return create(type, accountId, shopId, deviceId, deviceName, metadata, DeviceLocation.NONE);
+    }
+
+    @Transactional
+    public Issued create(String type, Long accountId, Long shopId, String deviceId, String deviceName, ClientMetadata metadata, DeviceLocation location) {
         if (deviceId == null || !deviceId.matches("[A-Za-z0-9_-]{16,128}")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "deviceId must be a stable installation identifier (16-128 letters, digits, _ or -)");
         }
@@ -68,15 +79,31 @@ public class SessionService {
                 .forEach(s -> store.revoke(s.id(), "REPLACED_BY_LOGIN"));
         String raw = randomToken();
         if (ttlSeconds <= 0) throw new IllegalStateException("Refresh TTL must be positive");
-        var now = OffsetDateTime.now();
+        var now = OffsetDateTime.now(java.time.ZoneOffset.UTC);
+        boolean gps = location != null && location.valid();
+        ReverseGeocodingService.Address address = null;
+        if (gps) {
+            try { address = geocoding.reverse(location.latitude(), location.longitude()).orElse(null); }
+            catch (RuntimeException ignored) { /* Location never determines login success. */ }
+        }
+        String source = gps ? "GPS" : networkSource(metadata);
         var session = new SessionStore.Session(UUID.randomUUID(), type, accountId, shopId, deviceId,
-                deviceName.trim(), hash(raw), now.plusSeconds(ttlSeconds), now, null, null);
+                deviceName.trim(), hash(raw), now.plusSeconds(ttlSeconds), now, null, null, now, metadata.ipAddress(), metadata.countryCode(), gps ? (address == null ? null : address.region()) : metadata.region(),
+                gps ? (address == null ? null : address.city()) : metadata.city(), metadata.userAgent(),
+                gps ? location.latitude() : null, gps ? location.longitude() : null, gps ? location.accuracy() : null,
+                gps ? (address == null ? null : address.country()) : countryName(metadata.countryCode()),
+                gps && address != null ? address.district() : null, source, "NONE".equals(source) ? null : now, metadata.region(), metadata.city());
         store.insert(session);
         return new Issued(session, raw);
     }
 
     @Transactional(noRollbackFor = RefreshReplay.class)
     public Issued refresh(String raw) {
+        return refresh(raw, ClientMetadata.EMPTY);
+    }
+
+    @Transactional(noRollbackFor = RefreshReplay.class)
+    public Issued refresh(String raw, ClientMetadata metadata) {
         if (raw == null || raw.length() > 256 || raw.isBlank()) throw new InvalidRefresh();
         String hash = hash(raw);
         var snapshot = store.byHash(hash).or(() -> store.consumed(hash)).orElseThrow(InvalidRefresh::new);
@@ -98,8 +125,8 @@ public class SessionService {
         try { plans.assertShopCanUsePos(session.shopId()); }
         catch (IllegalArgumentException | ResponseStatusException ex) { throw new InvalidRefresh(); }
         String next = randomToken();
-        store.rotate(session, hash(next));
-        return new Issued(session, next);
+        store.rotate(session, hash(next), metadata);
+        return new Issued(store.find(session.id()).orElseThrow(InvalidRefresh::new), next);
     }
 
     public boolean validAccess(String token, String type, Long accountId, Long shopId) {
@@ -119,11 +146,15 @@ public class SessionService {
         store.revoke(s.id(), "LOGOUT");
     }
     public record DeviceSession(UUID sessionId, String accountType, Long accountId, String deviceId,
-                                String deviceName, OffsetDateTime expiresAt, OffsetDateTime lastSeenAt) {}
+                                String deviceName, OffsetDateTime expiresAt, OffsetDateTime lastSeenAt, String ipAddress, String countryCode, String region,
+                                String city, String userAgent, OffsetDateTime createdAt, String country, String district, Double latitude,
+                                Double longitude, Double locationAccuracy, String locationSource, OffsetDateTime locationUpdatedAt) {}
     public List<DeviceSession> devices(String token, Long shopId) {
         ownerShop(token, shopId);
         return store.active(shopId).stream().map(s -> new DeviceSession(s.id(), s.accountType(), s.accountId(),
-                s.deviceId(), s.deviceName(), s.expiresAt(), s.lastSeenAt())).toList();
+                s.deviceId(), s.deviceName(), s.expiresAt(), s.lastSeenAt(), s.ipAddress(), s.countryCode(), s.region(), s.city(), s.userAgent(), s.createdAt(),
+                s.country() == null && "IP".equals(s.locationSource()) ? countryName(s.countryCode()) : s.country(),
+                s.district(), s.latitude(), s.longitude(), s.locationAccuracy(), s.locationSource(), s.locationUpdatedAt())).toList();
     }
     @Transactional
     public void revokeDevice(String token, Long shopId, String deviceId) {
@@ -151,6 +182,13 @@ public class SessionService {
     public void revokeUser(User user) {
         store.lockShop(user.getShopId());
         store.revokeUser(user.getId());
+    }
+    static String networkSource(ClientMetadata metadata) {
+        return metadata.ipAddress() != null || metadata.countryCode() != null || metadata.region() != null || metadata.city() != null ? "IP" : "NONE";
+    }
+    static String countryName(String code) {
+        if (code == null || !Arrays.asList(Locale.getISOCountries()).contains(code.toUpperCase(Locale.ROOT))) return null;
+        return new Locale.Builder().setRegion(code.toUpperCase(Locale.ROOT)).build().getDisplayCountry(Locale.ENGLISH);
     }
     static String hash(String raw) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8))); }

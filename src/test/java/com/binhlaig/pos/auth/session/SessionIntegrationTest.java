@@ -59,7 +59,7 @@ class SessionIntegrationTest {
     @EnableAutoConfiguration
     @EntityScan("com.binhlaig.pos")
     @EnableJpaRepositories(basePackageClasses={UserRepository.class, StaffRepository.class, ShopRepository.class, PasswordResetTokenRepository.class, ProductRepository.class, PosReceiptRepository.class, com.binhlaig.pos.shop.ShopSettingsRepository.class, com.binhlaig.pos.receiptsetting.repository.ReceiptSettingRepository.class})
-    @Import({SessionService.class, SessionStore.class, SessionCookies.class, JwtService.class, AuthService.class,
+    @Import({com.binhlaig.pos.common.ShopTime.class, SessionService.class, SessionStore.class, SessionCookies.class, ClientMetadataResolver.class, JwtService.class, AuthService.class,
             PasswordResetService.class, SecurityUserDetailsService.class, JwtAuthFilter.class, SecurityConfig.class,
             AuthController.class, DeviceController.class, GlobalExceptionHandler.class, Probe.class, PlanLimitService.class,
             com.binhlaig.pos.owner.OwnerController.class, com.binhlaig.pos.owner.OwnerService.class,
@@ -90,6 +90,7 @@ class SessionIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired PlatformTransactionManager transactions;
     @MockitoBean FileStorageService storage;
+    @MockitoBean ReverseGeocodingService geocoding;
     @MockitoBean PasswordResetEmailService emails;
     @MockitoBean ShopFeatureRepository features;
     @Autowired ProductRepository products;
@@ -108,7 +109,7 @@ class SessionIntegrationTest {
         jdbc.execute("alter table pos_receipts drop column created_by_staff_id");
         jdbc.update("insert into pos_receipts(receipt_no,staff_id,payment_method,subtotal,tax_amount,discount_percent,grand_total,cash_given,change_amount,status,created_by_user_id,created_by_username) values ('legacy','legacy','CASH',1,0,0,1,1,0,'COMPLETED',777,'legacy-owner')");
         org.flywaydb.core.Flyway.configure().dataSource(dataSource).baselineOnMigrate(true).baselineVersion("27")
-                .target("29").load().migrate();
+                .target("31").load().migrate();
         for (String table : List.of("products", "pos_receipts")) {
             assertThat(jdbc.queryForObject("select created_by_user_id from " + table + " where created_by_username='legacy-owner'",Long.class)).isEqualTo(777L);
             assertThat(jdbc.queryForObject("select count(*) from " + table + " where created_by_staff_id is not null",Long.class)).isZero();
@@ -138,6 +139,140 @@ class SessionIntegrationTest {
     void resetToken(String token) {
         jdbc.update("insert into password_reset_tokens(user_id,token_hash,expires_at,used) values (?,?,?,false)",
                 owner.getId(), SessionService.hash(token), OffsetDateTime.now().plusMinutes(10));
+    }
+
+    @Test void shopTimezoneUpdatesAreValidatedAndTenantScoped() throws Exception {
+        String ownerToken = login(DEVICE).response().getToken();
+        mvc.perform(put("/api/me/shop").header("Authorization", "Bearer " + ownerToken)
+                .contentType("application/json").content("{\"timezone\":\"Asia/Tokyo\",\"shopId\":20}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.timezone").value("Asia/Tokyo"));
+        assertThat(jdbc.queryForObject("select timezone from shops where id=20", String.class)).isEqualTo("Asia/Yangon");
+        mvc.perform(put("/api/me/shop").header("Authorization", "Bearer " + ownerToken)
+                .contentType("application/json").content("{\"timezone\":\"Invalid/Timezone\"}"))
+                .andExpect(status().isBadRequest());
+        assertThat(jdbc.queryForObject("select timezone from shops where id=10", String.class)).isEqualTo("Asia/Tokyo");
+        String staffToken = staffLogin("timezone-staff-device").response().getToken();
+        mvc.perform(get("/api/me/shop").header("Authorization", "Bearer " + staffToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.timezone").value("Asia/Tokyo"));
+        mvc.perform(put("/api/me/shop").header("Authorization", "Bearer " + staffToken)
+                .contentType("application/json").content("{\"timezone\":\"Asia/Yangon\"}"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test void gpsLoginPersistsAddressAndRefreshPreservesIt() throws Exception {
+        org.mockito.Mockito.when(geocoding.reverse(35.69,139.70)).thenReturn(Optional.of(
+                new ReverseGeocodingService.Address("Japan","Tokyo","Tokyo","Shinjuku")));
+        var logged = mvc.perform(post("/api/auth/login").contentType("application/json")
+                .content("{\"username\":\"owner\",\"password\":\"Password123!\",\"shopCode\":\"SHOP\",\"latitude\":35.69,\"longitude\":139.70,\"locationAccuracy\":18}")
+                .header("Origin","http://localhost:3000").header("X-Device-ID",DEVICE).header("X-Device-Name","iPad POS Counter")
+                .header("CF-Connecting-IP","203.0.113.1").header("CF-IPCountry","JP")
+                .header("X-Geo-Region","Network region").header("X-Geo-City","Network city"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.refreshToken").doesNotExist()).andReturn();
+        var before = store.active(10L).getFirst();
+        assertThat(before.latitude()).isEqualTo(35.69); assertThat(before.longitude()).isEqualTo(139.70);
+        assertThat(before.locationAccuracy()).isEqualTo(18); assertThat(before.locationSource()).isEqualTo("GPS");
+        assertThat(before.networkRegion()).isEqualTo("Network region"); assertThat(before.networkCity()).isEqualTo("Network city");
+        var refreshed = mvc.perform(post("/api/auth/refresh").cookie(logged.getResponse().getCookie(SessionCookies.NAME))
+                .header("Origin","http://localhost:3000").header("CF-Connecting-IP","198.51.100.2")
+                .header("CF-IPCountry","US").header("X-Geo-Region","California").header("X-Geo-City","Los Angeles")
+                .header("User-Agent","Browser/2")).andExpect(status().isOk()).andReturn();
+        var after = store.find(before.id()).orElseThrow();
+        assertThat(after.expiresAt()).isEqualTo(before.expiresAt());
+        assertThat(after.locationUpdatedAt()).isEqualTo(before.locationUpdatedAt());
+        assertThat(after.latitude()).isEqualTo(before.latitude()); assertThat(after.longitude()).isEqualTo(before.longitude());
+        assertThat(after.locationAccuracy()).isEqualTo(before.locationAccuracy());
+        assertThat(after.country()).isEqualTo("Japan"); assertThat(after.region()).isEqualTo("Tokyo");
+        assertThat(after.city()).isEqualTo("Tokyo"); assertThat(after.district()).isEqualTo("Shinjuku");
+        assertThat(after.locationSource()).isEqualTo("GPS"); assertThat(after.networkCity()).isEqualTo("Los Angeles");
+        assertThat(after.ipAddress()).isEqualTo("198.51.100.2"); assertThat(after.userAgent()).isEqualTo("Browser/2");
+        org.mockito.Mockito.verify(geocoding, org.mockito.Mockito.times(1)).reverse(35.69,139.70);
+        String token = new com.fasterxml.jackson.databind.ObjectMapper().readTree(refreshed.getResponse().getContentAsString()).get("token").asText();
+        mvc.perform(get("/api/owner/shops/10/devices").header("Authorization","Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].country").value("Japan"))
+                .andExpect(jsonPath("$[0].district").value("Shinjuku")).andExpect(jsonPath("$[0].latitude").value(35.69))
+                .andExpect(jsonPath("$[0].longitude").value(139.70)).andExpect(jsonPath("$[0].locationAccuracy").value(18))
+                .andExpect(jsonPath("$[0].locationSource").value("GPS")).andExpect(jsonPath("$[0].locationUpdatedAt").exists())
+                .andExpect(jsonPath("$[0].hash").doesNotExist()).andExpect(jsonPath("$[0].refreshToken").doesNotExist());
+    }
+    @Test void geocodingFailureDoesNotBlockOwnerOrStaffLogin() {
+        org.mockito.Mockito.when(geocoding.reverse(35.0,139.0)).thenThrow(new IllegalStateException("provider unavailable"));
+        var ownerLogin = auth.login(new LoginRequest("owner","Password123!","SHOP",35.0,139.0,25.0),DEVICE,"Browser");
+        var session = store.find(UUID.fromString(jwt.extractSessionId(ownerLogin.response().getToken()))).orElseThrow();
+        assertThat(session.latitude()).isEqualTo(35); assertThat(session.locationSource()).isEqualTo("GPS");
+        assertThat(session.country()).isNull(); assertThat(session.district()).isNull();
+        var req = new StaffLoginRequest(); req.setShopCode("SHOP"); req.setStaffId(900L); req.setPassword("Password123!");
+        req.setLatitude(35.0); req.setLongitude(139.0); req.setLocationAccuracy(25.0);
+        var worker = auth.staffLogin(req,DEVICE,"Till");
+        var workerSession = store.find(UUID.fromString(jwt.extractSessionId(worker.response().getToken()))).orElseThrow();
+        assertThat(workerSession.locationSource()).isEqualTo("GPS"); assertThat(workerSession.latitude()).isEqualTo(35);
+        assertThat(workerSession.accountType()).isEqualTo("STAFF");
+    }
+    @Test void invalidCoordinatesAreIgnoredAndCannotBypassPasswords() throws Exception {
+        for (String location : List.of("\"latitude\":91,\"longitude\":139", "\"latitude\":35,\"longitude\":181", "\"latitude\":35,\"longitude\":139,\"locationAccuracy\":-1")) {
+            mvc.perform(post("/api/auth/login").contentType("application/json")
+                    .content("{\"username\":\"owner\",\"password\":\"Password123!\",\"shopCode\":\"SHOP\"," + location + "}")
+                    .header("Origin","http://localhost:3000").header("X-Device-ID",DEVICE).header("X-Device-Name","Browser")
+                    .header("CF-Connecting-IP","203.0.113.1").header("CF-IPCountry","JP"))
+                    .andExpect(status().isOk());
+            var session = store.active(10L).getFirst();
+            assertThat(session.latitude()).isNull(); assertThat(session.longitude()).isNull();
+            assertThat(session.locationSource()).isEqualTo("IP"); assertThat(session.country()).isEqualTo("Japan");
+        }
+        org.mockito.Mockito.verifyNoInteractions(geocoding);
+        assertThatThrownBy(() -> auth.login(new LoginRequest("owner","wrong","SHOP",91.0,139.0,1.0),DEVICE,"Browser"))
+                .isInstanceOf(org.springframework.security.core.AuthenticationException.class);
+    }
+    @Test void absentGpsAndNetworkMetadataUsesNone() {
+        var result = login(DEVICE);
+        var session = store.find(UUID.fromString(jwt.extractSessionId(result.response().getToken()))).orElseThrow();
+        assertThat(session.locationSource()).isEqualTo("NONE"); assertThat(session.locationUpdatedAt()).isNull();
+        assertThat(session.latitude()).isNull();
+    }
+
+    @Test void staffLoginStoresMetadataWithoutGeoHeaders() throws Exception {
+        mvc.perform(post("/api/auth/staff/login").contentType("application/json")
+                .content("{\"staffId\":900,\"password\":\"Password123!\",\"shopCode\":\"SHOP\"}")
+                .header("Origin","http://localhost:3000").header("X-Device-ID", DEVICE).header("X-Device-Name","Till")
+                .header("X-Forwarded-For","2001:db8::1, 10.0.0.1").header("User-Agent","POS/1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.refreshToken").doesNotExist());
+        var session = store.active(10L).getFirst();
+        assertThat(session.accountType()).isEqualTo("STAFF");
+        assertThat(session.ipAddress()).isEqualTo("2001:db8::1");
+        assertThat(session.userAgent()).isEqualTo("POS/1");
+        assertThat(session.countryCode()).isNull();
+        assertThat(session.region()).isNull();
+        assertThat(session.city()).isNull();
+    }
+
+    @Test void loginAndRefreshPersistMetadataWithoutExtendingExpiry() throws Exception {
+        var logged = mvc.perform(post("/api/auth/login").contentType("application/json")
+                .content("{\"username\":\"owner\",\"password\":\"Password123!\",\"shopCode\":\"SHOP\"}")
+                .header("Origin","http://localhost:3000").header("X-Device-ID", DEVICE).header("X-Device-Name","Browser")
+                .header("CF-Connecting-IP","203.0.113.10").header("X-Forwarded-For","198.51.100.1, 10.0.0.1")
+                .header("CF-IPCountry","JP").header("X-Geo-Region","Tokyo").header("X-Geo-City","Tokyo")
+                .header("User-Agent","Browser/1")).andExpect(status().isOk()).andReturn();
+        var before = store.active(10L).getFirst();
+        assertThat(before.ipAddress()).isEqualTo("203.0.113.10");
+        assertThat(java.time.Duration.between(before.createdAt(), before.expiresAt()).getSeconds()).isEqualTo(64800);
+        jdbc.update("update login_sessions set last_seen_at=? where id=?", before.createdAt().minusMinutes(1), before.id());
+        var refreshed = mvc.perform(post("/api/auth/refresh").cookie(logged.getResponse().getCookie(SessionCookies.NAME))
+                .header("Origin","http://localhost:3000").header("X-Real-IP","198.51.100.2")
+                .header("User-Agent","Browser/2")).andExpect(status().isOk()).andReturn();
+        var after = store.find(before.id()).orElseThrow();
+        assertThat(after.expiresAt()).isEqualTo(before.expiresAt());
+        assertThat(after.lastSeenAt()).isAfter(before.createdAt().minusMinutes(1));
+        assertThat(after.ipAddress()).isEqualTo("198.51.100.2");
+        assertThat(after.userAgent()).isEqualTo("Browser/2");
+        assertThat(after.countryCode()).isEqualTo("JP");
+        assertThat(after.hash()).isNotEqualTo(before.hash());
+        String token = new com.fasterxml.jackson.databind.ObjectMapper().readTree(refreshed.getResponse().getContentAsString()).get("token").asText();
+        mvc.perform(get("/api/owner/shops/10/devices").header("Authorization","Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].ipAddress").value("198.51.100.2"))
+                .andExpect(jsonPath("$[0].countryCode").value("JP")).andExpect(jsonPath("$[0].region").value("Tokyo"))
+                .andExpect(jsonPath("$[0].city").value("Tokyo")).andExpect(jsonPath("$[0].userAgent").value("Browser/2"))
+                .andExpect(jsonPath("$[0].createdAt").exists()).andExpect(jsonPath("$[0].hash").doesNotExist())
+                .andExpect(jsonPath("$[0].refreshToken").doesNotExist()).andExpect(jsonPath("$[0].refresh_token_hash").doesNotExist())
+                .andExpect(jsonPath("$[0].password").doesNotExist()).andExpect(jsonPath("$[0].consumedRefreshTokens").doesNotExist());
     }
 
     @Test void ownerAndStaffHaveSeparateIdentitiesAndAuthorities() throws Exception {
@@ -350,11 +485,13 @@ class SessionIntegrationTest {
                  "items":[{"productId":"%s","productName":"Staff product","qty":1,"price":100,"lineTotal":100}]}
                 """.formatted(id);
         mvc.perform(post("/api/pos/receipts").header("Authorization","Bearer " + token)
-                .contentType("application/json").content(body)).andExpect(status().isOk());
+                .contentType("application/json").content(body)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.createdAt", org.hamcrest.Matchers.endsWith("Z")));
         var receipt = receipts.findAll().getFirst();
         assertThat(receipt.getShopId()).isEqualTo(10L);
         assertThat(receipt.getCreatedByStaffId()).isEqualTo(employee.getId());
         assertThat(receipt.getCreatedByUserId()).isNull();
+        assertThat(receipt.getCreatedAtUtc()).isNotNull();
         mvc.perform(get("/api/pos/receipts/my").header("Authorization","Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$[0].createdByStaffId").value(employee.getId()));
         mvc.perform(put("/api/shop/settings").header("Authorization","Bearer " + token)

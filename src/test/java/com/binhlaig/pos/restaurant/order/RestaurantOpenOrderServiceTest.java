@@ -191,7 +191,7 @@ class RestaurantOpenOrderServiceTest {
                 .status("PAID")
                 .shopId(shopId)
                 .shopCode(shopCode)
-                .createdAt(LocalDateTime.of(2026, 8, 27, 20, 44, 37))
+                .createdAt(java.time.Instant.parse("2026-08-27T20:44:37Z"))
                 .build();
     }
 }

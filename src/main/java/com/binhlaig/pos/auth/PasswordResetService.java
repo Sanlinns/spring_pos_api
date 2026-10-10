@@ -66,7 +66,7 @@ public class PasswordResetService {
         tokenRepository.save(PasswordResetToken.builder()
                 .user(user)
                 .tokenHash(hashToken(rawToken))
-                .expiresAt(OffsetDateTime.now().plusMinutes(15))
+                .expiresAt(OffsetDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(15))
                 .used(false)
                 .build());
 
@@ -118,7 +118,7 @@ public class PasswordResetService {
 
     private Optional<PasswordResetToken> findAvailableToken(String rawToken) {
         return tokenRepository.findByTokenHashAndUsedFalseAndExpiresAtAfter(
-                hashToken(rawToken), OffsetDateTime.now());
+                hashToken(rawToken), OffsetDateTime.now(java.time.ZoneOffset.UTC));
     }
 
     private void sendPasswordChangedEmailAfterCommit(String recipientEmail) {

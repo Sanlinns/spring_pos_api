@@ -32,11 +32,11 @@ class AdminShopControllerTest {
         when(service.registerShop(
                 "owner", "owner@example.com", "+959123456789", "StrongPassword123!",
                 "ADMIN", 9112L, "SHP-ABC", "Binhlaig Mart", "Yangon",
-                "SUPERMARKET", "ACTIVE", "PRO", 30, image))
+                "SUPERMARKET", ShopRegion.MYANMAR, "ACTIVE", "PRO", 30, image))
                 .thenReturn(new AdminShopRegisterResponse(
                         "Shop and owner account created successfully",
                         "owner", "owner@example.com", "+959123456789", "ADMIN",
-                        9112L, "SHP-ABC", "Binhlaig Mart", "Yangon"));
+                        9112L, "SHP-ABC", "Binhlaig Mart", "Yangon", ShopRegion.MYANMAR, "Asia/Yangon"));
 
         mockMvc.perform(multipart("/api/admin/shops/register")
                         .file(image)
@@ -52,7 +52,7 @@ class AdminShopControllerTest {
                         .param("businessType", "SUPERMARKET")
                         .param("status", "ACTIVE")
                         .param("subscriptionPlan", "PRO")
-                        .param("subscriptionDays", "30"))
+                        .param("subscriptionDays", "30").param("timezone", "Asia/Tokyo"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.email").value("owner@example.com"))
                 .andExpect(jsonPath("$.phone").value("+959123456789"));
@@ -60,6 +60,30 @@ class AdminShopControllerTest {
         verify(service).registerShop(
                 "owner", "owner@example.com", "+959123456789", "StrongPassword123!",
                 "ADMIN", 9112L, "SHP-ABC", "Binhlaig Mart", "Yangon",
-                "SUPERMARKET", "ACTIVE", "PRO", 30, image);
+                "SUPERMARKET", ShopRegion.MYANMAR, "ACTIVE", "PRO", 30, image);
+    }
+    @Test
+    void bindsJapanRegionAndIgnoresSuppliedTimezone() throws Exception {
+        mockMvc.perform(registration().param("region", "JAPAN")
+                        .param("timezone", "Asia/Yangon"))
+                .andExpect(status().isOk());
+        verify(service).registerShop("owner", "owner@example.com", null,
+                "StrongPassword123!", "ADMIN", 9112L, "SHP-ABC", "Shop", "Tokyo",
+                "SUPERMARKET", ShopRegion.JAPAN, "TRIAL", "TRIAL", 14, null);
+    }
+
+    @Test
+    void rejectsUnsupportedRegionBeforeCallingService() throws Exception {
+        mockMvc.perform(registration().param("region", "USA"))
+                .andExpect(status().isBadRequest());
+        org.mockito.Mockito.verifyNoInteractions(service);
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder registration() {
+        return multipart("/api/admin/shops/register")
+                .param("username", "owner").param("email", "owner@example.com")
+                .param("password", "StrongPassword123!").param("shopId", "9112")
+                .param("shopCode", "SHP-ABC").param("shopName", "Shop")
+                .param("address", "Tokyo").param("businessType", "SUPERMARKET");
     }
 }

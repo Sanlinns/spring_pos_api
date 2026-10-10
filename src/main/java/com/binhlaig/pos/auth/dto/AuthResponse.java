@@ -19,6 +19,7 @@ public class AuthResponse {
     private String username;
     private String role;
 
+    private com.binhlaig.pos.admin.ShopRegion region;
     private Long shopId;
     private String shopCode;
     private String businessType;

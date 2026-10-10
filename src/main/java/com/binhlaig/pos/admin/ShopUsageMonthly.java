@@ -56,6 +56,6 @@ public class ShopUsageMonthly {
         if (receiptCount == null) receiptCount = 0;
         if (storageUsedMb == null) storageUsedMb = 0;
         if (deviceCount == null) deviceCount = 0;
-        updatedAt = OffsetDateTime.now();
+        updatedAt = OffsetDateTime.now(java.time.ZoneOffset.UTC);
     }
 }

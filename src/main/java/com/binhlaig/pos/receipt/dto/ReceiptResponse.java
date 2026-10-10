@@ -2,7 +2,7 @@ package com.binhlaig.pos.receipt.dto;
 
 import lombok.*;
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+
 
 @Getter
 @Setter
@@ -14,5 +14,5 @@ public class ReceiptResponse {
     private String receiptNo;
     private String status;
     private BigDecimal grandTotal;
-    private LocalDateTime createdAt;
+    private String createdAt;
 }

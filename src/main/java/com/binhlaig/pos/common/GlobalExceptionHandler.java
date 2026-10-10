@@ -72,7 +72,7 @@ public class GlobalExceptionHandler {
 
     private ResponseEntity<Map<String, Object>> error(HttpStatus status, String error, String message, HttpServletRequest request) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("timestamp", OffsetDateTime.now().toString());
+        body.put("timestamp", OffsetDateTime.now(java.time.ZoneOffset.UTC).toString());
         body.put("error", error);
         body.put("message", message);
         body.put("path", request.getRequestURI());

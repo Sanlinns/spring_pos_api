@@ -35,8 +35,11 @@ public class ReceiptSettingService {
                 .findByShopId(shopInfo.shopId())
                 .orElse(null);
 
+        var currency = com.binhlaig.pos.shop.RegionCurrency.forRegion(shopInfo.region());
         if (setting == null) {
             return ReceiptSettingResponse.builder()
+                    .region(shopInfo.region()).currencyCode(currency.code()).currencySymbol(currency.symbol())
+                    .currencyDecimalDigits(currency.digits()).currencyPosition(currency.position())
                     .id(null)
                     .shopId(shopInfo.shopId())
                     .shopCode(shopInfo.shopCode())
@@ -49,7 +52,7 @@ public class ReceiptSettingService {
                     .build();
         }
 
-        return toResponse(setting);
+        return toResponse(setting, shopInfo.region());
     }
 
     @Transactional
@@ -103,15 +106,16 @@ public class ReceiptSettingService {
         }
 
         ReceiptSetting saved = receiptSettingRepository.save(setting);
-        return toResponse(saved);
+        return toResponse(saved, shopInfo.region());
     }
 
     private TokenShopInfo getShopInfoFromToken(String ignored) {
         var account = accounts.resolve(org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication());
-        return new TokenShopInfo(account.getShopId(), account.getShopCode());
+        return new TokenShopInfo(account.getShopId(), account.getShopCode(), account.shop().getRegion());
     }
 
-    private ReceiptSettingResponse toResponse(ReceiptSetting setting) {
+    private ReceiptSettingResponse toResponse(ReceiptSetting setting, com.binhlaig.pos.admin.ShopRegion region) {
+        var currency = com.binhlaig.pos.shop.RegionCurrency.forRegion(region);
         List<ReceiptAdResponse> ads = setting.getAds() == null
                 ? List.of()
                 : setting.getAds().stream()
@@ -126,6 +130,8 @@ public class ReceiptSettingService {
                 .toList();
 
         return ReceiptSettingResponse.builder()
+                .region(region).currencyCode(currency.code()).currencySymbol(currency.symbol())
+                .currencyDecimalDigits(currency.digits()).currencyPosition(currency.position())
                 .id(setting.getId())
                 .shopId(setting.getShopId())
                 .shopCode(setting.getShopCode())
@@ -148,5 +154,5 @@ public class ReceiptSettingService {
         return value.trim();
     }
 
-    private record TokenShopInfo(Long shopId, String shopCode) {}
+    private record TokenShopInfo(Long shopId, String shopCode, com.binhlaig.pos.admin.ShopRegion region) {}
 }

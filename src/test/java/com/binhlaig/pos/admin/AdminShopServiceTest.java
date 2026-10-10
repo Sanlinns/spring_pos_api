@@ -48,7 +48,7 @@ class AdminShopServiceTest {
         AdminShopRegisterResponse response = service.registerShop(
                 " owner ", " Owner@Example.COM ", " +959123456789 ",
                 "  StrongPassword123!  ", "ADMIN", 9112L, " shp-abc ",
-                " Binhlaig Mart ", " Yangon ", "SUPERMARKET",
+                " Binhlaig Mart ", " Yangon ", "SUPERMARKET", ShopRegion.MYANMAR,
                 "ACTIVE", "PRO", 30, image);
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
@@ -68,7 +68,12 @@ class AdminShopServiceTest {
         assertThat(response.email()).isEqualTo("owner@example.com");
         assertThat(response.phone()).isEqualTo("+959123456789");
         verify(fileStorageService).saveAvatarImage(image);
-        verify(shopRepository).save(any(Shop.class));
+        ArgumentCaptor<Shop> shopCaptor = ArgumentCaptor.forClass(Shop.class);
+        verify(shopRepository).save(shopCaptor.capture());
+        assertThat(shopCaptor.getValue().getRegion()).isEqualTo(ShopRegion.MYANMAR);
+        assertThat(shopCaptor.getValue().getTimezone()).isEqualTo("Asia/Yangon");
+        assertThat(response.region()).isEqualTo(ShopRegion.MYANMAR);
+        assertThat(response.timezone()).isEqualTo("Asia/Yangon");
     }
 
     @Test
@@ -76,7 +81,7 @@ class AdminShopServiceTest {
         AdminShopRegisterResponse response = service.registerShop(
                 "owner", "owner@example.com", null,
                 "  StrongPassword123!  ", "ADMIN", 9112L, "SHP-ABC",
-                "Binhlaig Mart", "Yangon", "SUPERMARKET",
+                "Binhlaig Mart", "Yangon", "SUPERMARKET", ShopRegion.MYANMAR,
                 "TRIAL", "TRIAL", 14, null);
 
         assertThat(response.email()).isEqualTo("owner@example.com");
@@ -86,13 +91,26 @@ class AdminShopServiceTest {
     }
 
     @Test
+    void japanRegistrationDerivesTimezoneFromRegion() throws Exception {
+        AdminShopRegisterResponse response = service.registerShop(
+                "owner", "owner@example.com", null, "StrongPassword123!", "ADMIN",
+                9112L, "SHP-ABC", "Shop", "Tokyo", "SUPERMARKET", ShopRegion.JAPAN,
+                "TRIAL", "TRIAL", 14, null);
+        ArgumentCaptor<Shop> captor = ArgumentCaptor.forClass(Shop.class);
+        verify(shopRepository).save(captor.capture());
+        assertThat(captor.getValue().getRegion()).isEqualTo(ShopRegion.JAPAN);
+        assertThat(captor.getValue().getTimezone()).isEqualTo("Asia/Tokyo");
+        assertThat(response.region()).isEqualTo(ShopRegion.JAPAN);
+        assertThat(response.timezone()).isEqualTo("Asia/Tokyo");
+    }
+    @Test
     void duplicateEmailIsRejectedWithConflictBeforeDataIsCreated() {
         when(userRepository.existsByEmailIgnoreCase("taken@example.com")).thenReturn(true);
 
         assertThatThrownBy(() -> service.registerShop(
                 "owner", " TAKEN@EXAMPLE.COM ", null,
                 "  StrongPassword123!  ", "ADMIN", 9112L, "SHP-ABC",
-                "Binhlaig Mart", "Yangon", "SUPERMARKET",
+                "Binhlaig Mart", "Yangon", "SUPERMARKET", ShopRegion.MYANMAR,
                 "TRIAL", "TRIAL", 14, null))
                 .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
                     assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
@@ -108,14 +126,14 @@ class AdminShopServiceTest {
         assertThatThrownBy(() -> service.registerShop(
                 "owner", "  ", null,
                 "  StrongPassword123!  ", "ADMIN", 9112L, "SHP-ABC",
-                "Binhlaig Mart", "Yangon", "SUPERMARKET",
+                "Binhlaig Mart", "Yangon", "SUPERMARKET", ShopRegion.MYANMAR,
                 "TRIAL", "TRIAL", 14, null))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
     }
     @Test void whitespaceOnlyPasswordIsRejectedWithoutTrimmingValidPasswords() {
         assertThatThrownBy(() -> service.registerShop("owner","owner@example.com",null,
-                "        ","ADMIN",9112L,"SHP-ABC","Shop","Address","SUPERMARKET","TRIAL","TRIAL",14,null))
+                "        ","ADMIN",9112L,"SHP-ABC","Shop","Address","SUPERMARKET",ShopRegion.MYANMAR,"TRIAL","TRIAL",14,null))
                 .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
         verify(userRepository,never()).saveAndFlush(any());
     }}

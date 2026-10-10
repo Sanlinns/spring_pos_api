@@ -98,7 +98,7 @@ public class AdminPlanController {
         plan.setAllowKitchen(defaultFalse(request.allowKitchen()));
         plan.setAllowTableOrder(defaultFalse(request.allowTableOrder()));
         plan.setActive(request.active() == null || request.active());
-        plan.setUpdatedAt(OffsetDateTime.now());
+        plan.setUpdatedAt(OffsetDateTime.now(java.time.ZoneOffset.UTC));
 
         return SubscriptionPlanResponse.from(subscriptionPlanRepository.save(plan));
     }
@@ -109,7 +109,7 @@ public class AdminPlanController {
         SubscriptionPlan plan = subscriptionPlanRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "Subscription plan not found"));
         plan.setActive(false);
-        plan.setUpdatedAt(OffsetDateTime.now());
+        plan.setUpdatedAt(OffsetDateTime.now(java.time.ZoneOffset.UTC));
         return SubscriptionPlanResponse.from(subscriptionPlanRepository.save(plan));
     }
 

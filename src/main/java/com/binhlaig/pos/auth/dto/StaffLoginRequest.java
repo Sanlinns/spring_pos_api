@@ -16,4 +16,8 @@ public class StaffLoginRequest {
 
     @NotBlank(message = "Password is required")
     private String password;
+
+    private Double latitude;
+    private Double longitude;
+    private Double locationAccuracy;
 }

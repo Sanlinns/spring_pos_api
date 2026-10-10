@@ -9,6 +9,16 @@ import java.util.Optional;
 
 public interface PosReceiptRepository extends JpaRepository<PosReceipt, Long> {
 
+    // New events use exact shop-local month boundaries expressed as instants.
+    // Legacy records retain their original calendar interpretation pending an audited backfill.
+    @org.springframework.data.jpa.repository.Query("""
+        select count(r) from PosReceipt r where r.shopId = :shopId and
+        ((r.createdAtUtc >= :start and r.createdAtUtc < :end) or
+         (r.createdAtUtc is null and r.createdAt >= :legacyStart and r.createdAt < :legacyEnd))
+        """)
+    long countEventsDuring(Long shopId, java.time.Instant start, java.time.Instant end,
+                           LocalDateTime legacyStart, LocalDateTime legacyEnd);
+
     Optional<PosReceipt> findByReceiptNo(String receiptNo);
 
     Optional<PosReceipt> findByReceiptNoAndShopId(String receiptNo, Long shopId);

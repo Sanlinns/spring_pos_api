@@ -3,7 +3,7 @@ package com.binhlaig.pos.shopfeature.dto;
 import com.binhlaig.pos.shopfeature.ShopFeature;
 import lombok.*;
 
-import java.time.LocalDateTime;
+
 
 @Getter
 @Setter
@@ -29,8 +29,8 @@ public class ShopFeatureResponse {
     private Boolean allowKitchen;
     private Boolean allowTableOrder;
     private Boolean settingsEnabled;
-    private LocalDateTime createdAt;
-    private LocalDateTime updatedAt;
+    private String createdAt;
+    private String updatedAt;
 
     public static ShopFeatureResponse from(ShopFeature feature) {
         return ShopFeatureResponse.builder()
@@ -52,8 +52,8 @@ public class ShopFeatureResponse {
                 .allowKitchen(feature.getAllowKitchen())
                 .allowTableOrder(feature.getAllowTableOrder())
                 .settingsEnabled(feature.getSettingsEnabled())
-                .createdAt(feature.getCreatedAt())
-                .updatedAt(feature.getUpdatedAt())
+                .createdAt(feature.createdAtValue())
+                .updatedAt(feature.updatedAtValue())
                 .build();
     }
 }

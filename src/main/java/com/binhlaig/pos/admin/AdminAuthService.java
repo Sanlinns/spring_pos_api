@@ -45,7 +45,7 @@ public class AdminAuthService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not Super Admin");
         }
 
-        adminUser.setLastLoginAt(OffsetDateTime.now());
+        adminUser.setLastLoginAt(OffsetDateTime.now(java.time.ZoneOffset.UTC));
         return toLoginResponse(adminUserRepository.save(adminUser));
     }
 
@@ -69,7 +69,7 @@ public class AdminAuthService {
                 .passwordHash(passwordEncoder.encode(password))
                 .role(SUPER_ADMIN)
                 .active(true)
-                .lastLoginAt(OffsetDateTime.now())
+                .lastLoginAt(OffsetDateTime.now(java.time.ZoneOffset.UTC))
                 .build();
 
         return toLoginResponse(adminUserRepository.save(adminUser));

@@ -3,7 +3,7 @@ package com.binhlaig.pos.receipt.dto;
 import lombok.*;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+
 import java.util.List;
 
 @Getter
@@ -41,7 +41,7 @@ public class ReceiptListResponse {
     private String createdByRole;
 
     private String status;
-    private LocalDateTime createdAt;
+    private String createdAt;
 
     private List<ReceiptItemResponse> items;
 }

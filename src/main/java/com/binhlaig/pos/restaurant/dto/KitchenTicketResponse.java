@@ -4,7 +4,7 @@ import com.binhlaig.pos.restaurant.entity.KitchenTicket;
 import lombok.Builder;
 import lombok.Getter;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 
 @Getter
@@ -21,8 +21,8 @@ public class KitchenTicketResponse {
     private String note;
     private Long shopId;
     private String shopCode;
-    private LocalDateTime createdAt;
-    private LocalDateTime updatedAt;
+    private Instant createdAt;
+    private Instant updatedAt;
     private List<KitchenTicketItemResponse> items;
 
     public static KitchenTicketResponse from(KitchenTicket ticket) {

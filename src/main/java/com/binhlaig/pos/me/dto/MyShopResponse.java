@@ -14,6 +14,8 @@ import java.time.LocalDate;
 public class MyShopResponse {
     private Long shopId;
     private String shopCode;
+    private String timezone;
+    private com.binhlaig.pos.admin.ShopRegion region;
     private String shopName;
     private String address;
     private String businessType;

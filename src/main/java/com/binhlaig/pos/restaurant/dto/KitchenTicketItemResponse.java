@@ -5,7 +5,7 @@ import lombok.Builder;
 import lombok.Getter;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 @Getter
 @Builder
@@ -21,8 +21,8 @@ public class KitchenTicketItemResponse {
     private String kitchenNote;
     private String status;
     private String cancelReason;
-    private LocalDateTime createdAt;
-    private LocalDateTime updatedAt;
+    private Instant createdAt;
+    private Instant updatedAt;
 
     public static KitchenTicketItemResponse from(KitchenTicketItem item) {
         return KitchenTicketItemResponse.builder()
