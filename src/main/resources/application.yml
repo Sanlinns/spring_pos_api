@@ -2,6 +2,10 @@ server:
   port: ${SERVER_PORT:8080}
 
 spring:
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/posdb}
     username: ${SPRING_DATASOURCE_USERNAME:posuser}
@@ -32,6 +36,11 @@ management:
         include: health,info
 
 app:
+  factory:
+    costing:
+      photo-dir: ${FACTORY_COSTING_PHOTO_DIR:./private-costing-photos}
+      max-photo-bytes: ${FACTORY_COSTING_MAX_PHOTO_BYTES:5242880}
+      max-photo-dimension: ${FACTORY_COSTING_MAX_PHOTO_DIMENSION:6000}
   location:
     reverse-geocoding-url: ${APP_LOCATION_REVERSE_GEOCODING_URL:}
     reverse-geocoding-api-key: ${APP_LOCATION_REVERSE_GEOCODING_API_KEY:}
@@ -45,7 +54,7 @@ app:
     secret: ${APP_JWT_SECRET:${JWT_SECRET:}}
     expiration-ms: ${APP_JWT_EXPIRATION_MS:900000}
   session:
-    refresh-ttl-seconds: ${APP_SESSION_REFRESH_TTL_SECONDS:72000}
+    refresh-ttl-seconds: ${APP_SESSION_REFRESH_TTL_SECONDS:64800}
     cookie-secure: ${APP_SESSION_COOKIE_SECURE:true}
     cookie-same-site: ${APP_SESSION_COOKIE_SAME_SITE:Lax}
     cookie-path: ${APP_SESSION_COOKIE_PATH:/api/auth}

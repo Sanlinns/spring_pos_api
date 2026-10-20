@@ -1,6 +1,7 @@
 HELP.md
 target/
 uploads/
+private-costing-photos/
 logs/
 *.log
 application-prod.properties
