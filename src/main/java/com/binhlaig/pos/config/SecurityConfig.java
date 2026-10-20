@@ -216,7 +216,6 @@ public class SecurityConfig {
 
                         // public authentication endpoints
                         .requestMatchers(HttpMethod.POST,
-                                "/api/auth/register",
                                 "/api/auth/login",
                                 "/api/auth/refresh",
                                 "/api/auth/staff/login",
@@ -224,6 +223,7 @@ public class SecurityConfig {
                                 "/api/auth/reset-password",
                                 "/api/auth/reset-password/validate").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/admin/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/register").hasRole("SUPER_ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/admin/auth/register").permitAll()
 
                         // uploads

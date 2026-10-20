@@ -4,6 +4,7 @@ import com.binhlaig.pos.admin.dto.AdminShopCheckResponse;
 import com.binhlaig.pos.admin.dto.AdminShopRegisterResponse;
 import com.binhlaig.pos.admin.dto.AdminShopResponse;
 import com.binhlaig.pos.admin.dto.ChangeShopPlanRequest;
+import com.binhlaig.pos.admin.dto.ChangeBusinessTypeRequest;
 import com.binhlaig.pos.admin.dto.ExtendShopRequest;
 import com.binhlaig.pos.admin.dto.SuspendShopRequest;
 import lombok.RequiredArgsConstructor;
@@ -19,6 +20,13 @@ import java.util.List;
 public class AdminShopController {
 
     private final AdminShopService adminShopService;
+
+    @PatchMapping("/{shopId}/business-type")
+    public AdminShopResponse changeBusinessType(
+            @PathVariable Long shopId,
+            @RequestBody ChangeBusinessTypeRequest request) {
+        return adminShopService.changeBusinessType(shopId, request);
+    }
 
     @GetMapping
     public List<AdminShopResponse> getShops() {

@@ -14,6 +14,7 @@ public class ShopFeatureResponse {
     private Long id;
     private Long shopId;
     private String shopCode;
+    private String businessType;
     private Boolean dashboardEnabled;
     private Boolean productsEnabled;
     private Boolean posRegisterEnabled;

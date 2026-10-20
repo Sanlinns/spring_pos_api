@@ -4,6 +4,7 @@ import com.binhlaig.pos.admin.dto.AdminShopResponse;
 import com.binhlaig.pos.admin.dto.AdminShopCheckResponse;
 import com.binhlaig.pos.admin.dto.AdminShopRegisterResponse;
 import com.binhlaig.pos.admin.dto.ChangeShopPlanRequest;
+import com.binhlaig.pos.admin.dto.ChangeBusinessTypeRequest;
 import com.binhlaig.pos.admin.dto.ExtendShopRequest;
 import com.binhlaig.pos.admin.dto.SuspendShopRequest;
 import com.binhlaig.pos.auth.Role;
@@ -42,6 +43,17 @@ public class AdminShopService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final FileStorageService fileStorageService;
+
+    @Transactional
+    public AdminShopResponse changeBusinessType(Long shopId,
+            ChangeBusinessTypeRequest request) {
+        BusinessType type = parseBusinessType(request == null ? null : request.businessType());
+        Shop shop = findShop(shopId);
+        shop.setBusinessType(type.name());
+        // Authentication and legacy responses read the user copy of the shop type.
+        userRepository.findAllByShopId(shopId).forEach(user -> user.setBusinessType(type));
+        return toResponse(touchAndSave(shop));
+    }
 
     @Transactional(readOnly = true)
     public List<AdminShopResponse> getShops() {
@@ -340,7 +352,7 @@ public class AdminShopService {
     }
 
     private BusinessType parseBusinessType(String businessType) {
-        String value = required(businessType, "Business type is required").toUpperCase();
+        String value = required(businessType, "Business type is required").toUpperCase(Locale.ROOT);
         try {
             return BusinessType.valueOf(value);
         } catch (IllegalArgumentException ex) {

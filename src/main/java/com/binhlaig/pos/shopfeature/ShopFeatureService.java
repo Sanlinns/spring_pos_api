@@ -6,6 +6,7 @@ import com.binhlaig.pos.auth.JwtService;
 import com.binhlaig.pos.shopfeature.dto.ShopFeatureResponse;
 import com.binhlaig.pos.shopfeature.dto.ShopFeatureUpdateRequest;
 import com.binhlaig.pos.user.UserRepository;
+import com.binhlaig.pos.user.BusinessType;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -26,12 +27,12 @@ public class ShopFeatureService {
 
     @Transactional
     public ShopFeatureResponse getOrCreateForCurrentShop(Long shopId, String shopCode) {
-        return ShopFeatureResponse.from(getOrCreateEntity(shopId, shopCode));
+        return toResponse(getOrCreateEntity(shopId, shopCode));
     }
 
     @Transactional
     public ShopFeatureResponse getByShopId(Long shopId) {
-        return ShopFeatureResponse.from(getOrCreateEntity(shopId, resolveShopCodeOrThrow(shopId)));
+        return toResponse(getOrCreateEntity(shopId, resolveShopCodeOrThrow(shopId)));
     }
 
     @Transactional
@@ -61,7 +62,18 @@ public class ShopFeatureService {
         if (Boolean.TRUE.equals(request.getRestaurantTablesEnabled())) feature.setAllowTableOrder(true);
         if (request.getSettingsEnabled() != null) feature.setSettingsEnabled(request.getSettingsEnabled());
 
-        return ShopFeatureResponse.from(shopFeatureRepository.save(feature));
+        return toResponse(shopFeatureRepository.save(feature));
+    }
+
+    private ShopFeatureResponse toResponse(ShopFeature feature) {
+        ShopFeatureResponse response = ShopFeatureResponse.from(feature);
+        response.setBusinessType(shopRepository.findById(feature.getShopId())
+                .map(Shop::getBusinessType)
+                .orElseGet(() -> userRepository.findFirstByShopId(feature.getShopId())
+                        .map(user -> user.getBusinessType() == null
+                                ? BusinessType.SUPERMARKET.name()
+                                : user.getBusinessType().name()).orElse(null)));
+        return response;
     }
 
     @Transactional
