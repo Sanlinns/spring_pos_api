@@ -92,8 +92,16 @@ public class CostingService {
         sheets.flush(); return response(s);
     }
     public void delete(Authentication auth, Long id, Long v) {
-        CostingSheet s = find(auth, id); version(s, v); editable(s);
+        CostingSheet s = find(auth, id); version(s, v);
         s.getItems().forEach(this::removePhotosAfterCommit); sheets.delete(s); sheets.flush();
+    }
+    public Sheet deleteItem(Authentication auth, Long id, Long itemId, Long v) {
+        CostingSheet s = find(auth, id); version(s, v);
+        CostingItem removed = item(s, itemId);
+        removePhotosAfterCommit(removed);
+        s.getItems().remove(removed);
+        // Do not rewrite siblings or snapshots, including on finalized sheets.
+        touch(s); sheets.flush(); return response(s);
     }
     public Sheet finalizeSheet(Authentication auth, Long id, Long v) {
         CostingSheet s = find(auth, id); version(s, v);

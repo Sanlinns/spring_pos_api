@@ -186,7 +186,7 @@ public class SecurityConfig {
                 .toList();
         config.setAllowedOrigins(origins);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "Origin", "X-Setup-Key", "X-Device-ID", "X-Device-Name"));
+        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "Origin", "X-Setup-Key", "X-Device-ID", "X-Device-Name", "Idempotency-Key"));
         config.setExposedHeaders(List.of("Authorization"));
         config.setAllowCredentials(true);
 

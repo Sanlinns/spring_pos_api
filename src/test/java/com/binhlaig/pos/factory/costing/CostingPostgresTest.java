@@ -5,6 +5,8 @@ import com.binhlaig.pos.auth.*;
 import com.binhlaig.pos.auth.Role;
 import com.binhlaig.pos.user.*;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -83,7 +85,7 @@ class CostingPostgresTest {
         if(photoDir!=null)try(var paths=Files.walk(photoDir)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}
     }
     @Test void flywayMigrationNumericColumnsSnapshotsCurrencyAndVersions() {
-        assertThat(jdbc.queryForObject("select version from flyway_schema_history where success and type='SQL' order by installed_rank desc limit 1",String.class)).isEqualTo("36");
+        assertThat(jdbc.queryForObject("select version from flyway_schema_history where success and type='SQL' order by installed_rank desc limit 1",String.class)).isEqualTo("39");
         var created=service.create(auth,request(null));
         assertThat(created.version()).isZero();
         assertThat(jdbc.queryForObject("select purchase from factory_costing_items where costing_sheet_id=?",java.math.BigDecimal.class,created.id())).isEqualByComparingTo("100000");
@@ -157,5 +159,77 @@ class CostingPostgresTest {
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
         assertThatThrownBy(()->jdbc.update("update factory_costing_items set costing_sheet_id=999999 where id=?",item))
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+    private Sheet photographedSheet(CostingSheet.Status status) throws Exception {
+        Sheet s=service.create(auth,new Save("Deletion",null,List.of(CostingCalculatorTest.input(),
+                CostingCalculatorTest.input("clientItemId","sibling","sellingPrice",9000))));
+        for(Item item:s.items())for(Slot slot:Slot.values())
+            s=service.upload(auth,s.id(),item.id(),slot,s.version(),FilesystemPhotoStorageTest.photo(10,10));
+        if(status==CostingSheet.Status.FINALIZED)service.finalizeSheet(auth,s.id(),s.version());
+        return service.get(auth,s.id());
+    }
+    private List<String> keys(Long sheetId) {
+        return new TransactionTemplate(transactions).execute(tx->sheets.findById(sheetId).orElseThrow().getItems().stream()
+                .flatMap(i->java.util.stream.Stream.of(i.getOriginalImageStorageKey(),i.getPackagedImageStorageKey()))
+                .filter(Objects::nonNull).toList());
+    }
+    @ParameterizedTest @EnumSource(CostingSheet.Status.class)
+    void deleteSheetRemovesItemsAndPhotosOnlyAfterCommit(CostingSheet.Status status) throws Exception {
+        Sheet s=photographedSheet(status);List<String> keys=keys(s.id());
+        assertThatThrownBy(()->service.delete(auth,s.id(),s.version()-1)).hasMessageContaining("409");
+        new TransactionTemplate(transactions).executeWithoutResult(tx->{
+            service.delete(auth,s.id(),s.version());
+            for(String key:keys)assertThatCode(()->storage.read(key)).doesNotThrowAnyException();
+            tx.setRollbackOnly();
+        });
+        assertThat(service.get(auth,s.id()).items()).isEqualTo(s.items());
+        for(String key:keys)assertThat(storage.read(key)).isNotEmpty();
+        service.delete(auth,s.id(),s.version());
+        assertThat(sheets.findById(s.id())).isEmpty();
+        assertThat(jdbc.queryForObject("select count(*) from factory_costing_items where costing_sheet_id=?",Integer.class,s.id())).isZero();
+        for(String key:keys)assertThatThrownBy(()->storage.read(key)).isInstanceOf(java.io.IOException.class);
+    }
+    @ParameterizedTest @EnumSource(CostingSheet.Status.class)
+    void deleteItemPreservesSiblingAndSheetFieldsAndCanRetainEmptySheet(CostingSheet.Status status) throws Exception {
+        Sheet original=photographedSheet(status);Long itemId=original.items().getFirst().id();
+        Item sibling=original.items().get(1);List<String> keys=keys(original.id());
+        assertThatThrownBy(()->service.deleteItem(auth,original.id(),itemId,original.version()-1)).hasMessageContaining("409");
+        assertThatThrownBy(()->service.deleteItem(auth,original.id(),999999L,original.version())).hasMessageContaining("404");
+        new TransactionTemplate(transactions).executeWithoutResult(tx->{
+            service.deleteItem(auth,original.id(),itemId,original.version());
+            for(String key:keys)assertThatCode(()->storage.read(key)).doesNotThrowAnyException();
+            tx.setRollbackOnly();
+        });
+        assertThat(service.get(auth,original.id())).isEqualTo(original);
+        for(String key:keys)assertThat(storage.read(key)).isNotEmpty();
+        Sheet updated=service.deleteItem(auth,original.id(),itemId,original.version());
+        assertThatThrownBy(()->service.deleteItem(auth,original.id(),sibling.id(),original.version())).hasMessageContaining("409");
+        assertThatThrownBy(()->service.delete(auth,original.id(),original.version())).hasMessageContaining("409");
+        assertThatThrownBy(()->service.deleteItem(auth,original.id(),itemId,updated.version())).hasMessageContaining("404");
+        assertThat(updated.items()).containsExactly(sibling);
+        assertThat(updated.version()).isGreaterThan(original.version());
+        assertThat(updated.updatedAt()).isAfter(original.updatedAt());
+        assertThat(updated.status()).isEqualTo(original.status());assertThat(updated.currencyCode()).isEqualTo(original.currencyCode());
+        assertThat(updated.title()).isEqualTo(original.title());assertThat(updated.finalizedAt()).isEqualTo(original.finalizedAt());
+        assertThat(updated.calculationVersion()).isEqualTo(original.calculationVersion());
+        assertThat(updated.totals().profit()).isEqualByComparingTo(sibling.calculation().values().get("profit"));
+        List<String> remaining=keys(original.id());assertThat(remaining).hasSize(2);
+        for(String key:keys) {
+            if(remaining.contains(key))assertThat(storage.read(key)).isNotEmpty();
+            else assertThatThrownBy(()->storage.read(key)).isInstanceOf(java.io.IOException.class);
+        }
+        if(status==CostingSheet.Status.FINALIZED) {
+            assertThatThrownBy(()->service.update(auth,updated.id(),request(updated.version()))).hasMessageContaining("409");
+            assertThatThrownBy(()->service.deleteImage(auth,updated.id(),sibling.id(),Slot.ORIGINAL,updated.version())).hasMessageContaining("409");
+            assertThatThrownBy(()->service.upload(auth,updated.id(),sibling.id(),Slot.ORIGINAL,updated.version(),FilesystemPhotoStorageTest.photo(10,10))).hasMessageContaining("409");
+            assertThatThrownBy(()->jdbc.update("update factory_costing_sheets set title='changed' where id=?",updated.id())).isInstanceOf(org.springframework.dao.DataAccessException.class);
+            assertThatThrownBy(()->jdbc.update("update factory_costing_items set snapshot='{}' where id=?",sibling.id())).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        }
+        Sheet empty=service.deleteItem(auth,updated.id(),sibling.id(),updated.version());
+        assertThat(empty.items()).isEmpty();assertThat(empty.totals().totalItems()).isZero();assertThat(empty.totals().profit()).isNull();
+        assertThat(empty.status()).isEqualTo(original.status());assertThat(empty.finalizedAt()).isEqualTo(original.finalizedAt());
+        // PostgreSQL stores microseconds; the immediate response can have finer Instant precision.
+        assertThat(service.get(auth,empty.id())).usingRecursiveComparison().ignoringFields("updatedAt").isEqualTo(empty);
+        for(String key:remaining)assertThatThrownBy(()->storage.read(key)).isInstanceOf(java.io.IOException.class);
     }
 }

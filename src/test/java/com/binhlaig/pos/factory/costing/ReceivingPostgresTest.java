@@ -1,0 +1,218 @@
+package com.binhlaig.pos.factory.costing;
+
+import com.binhlaig.pos.factory.receiving.*;
+import com.binhlaig.pos.factory.receiving.ReceivingDtos.*;
+import com.binhlaig.pos.admin.*;
+import com.binhlaig.pos.auth.*;
+import com.binhlaig.pos.auth.Role;
+import com.binhlaig.pos.user.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.autoconfigure.domain.EntityScan;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.*;
+import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.*;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.security.core.Authentication;
+import java.sql.*;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.*;
+import java.util.concurrent.*;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@EnabledIfEnvironmentVariable(named="COSTING_TEST_URL",matches="jdbc:postgresql://.*")
+@SpringBootTest(classes=ReceivingPostgresTest.Config.class,properties={"spring.jpa.hibernate.ddl-auto=validate","spring.jpa.open-in-view=false","spring.flyway.baseline-on-migrate=true","spring.flyway.baseline-version=35"})
+class ReceivingPostgresTest {
+ @Configuration(proxyBeanMethods=false)
+ @EnableAutoConfiguration(exclude=org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration.class)
+ @EntityScan(basePackageClasses=CostingSheet.class) @EnableJpaRepositories(basePackageClasses=CostingRepository.class)
+ @Import({CostingService.class,CostingCalculator.class,ReceivingService.class}) static class Config {}
+ static final String SCHEMA="receiving_"+UUID.randomUUID().toString().replace("-","");
+ static Connection connect() throws SQLException {return DriverManager.getConnection(CostingPostgresTest.url(),"postgres",System.getenv().getOrDefault("COSTING_TEST_PASSWORD",""));}
+ @DynamicPropertySource static void properties(DynamicPropertyRegistry r) throws Exception {
+  try(var c=connect();var s=c.createStatement()) {s.execute("CREATE SCHEMA "+SCHEMA);s.execute("SET search_path TO "+SCHEMA);s.execute("CREATE TABLE shops(id bigint PRIMARY KEY); CREATE TABLE users(id bigint PRIMARY KEY); INSERT INTO shops VALUES(10),(20); INSERT INTO users VALUES(7),(8)");}
+  r.add("spring.datasource.url",CostingPostgresTest::url);r.add("spring.datasource.username",()->"postgres");r.add("spring.datasource.password",()->System.getenv().getOrDefault("COSTING_TEST_PASSWORD",""));
+  r.add("spring.datasource.hikari.connection-init-sql",()->"SET search_path TO "+SCHEMA);r.add("spring.flyway.schemas",()->SCHEMA);r.add("spring.flyway.default-schema",()->SCHEMA);r.add("spring.jpa.properties.hibernate.default_schema",()->SCHEMA);
+ }
+ @AfterAll static void cleanup() throws Exception {try(var c=connect();var s=c.createStatement()){s.execute("DROP SCHEMA "+SCHEMA+" CASCADE");}}
+ @Autowired ReceivingService receiving; @Autowired CostingService costing; @Autowired JdbcTemplate db; @Autowired PlatformTransactionManager transactions;
+ @MockitoBean UserRepository users; @MockitoBean ShopRepository shops; @MockitoBean PhotoStorage photos;
+ Authentication auth=CostingServiceTest.auth(AccountPrincipal.AccountType.USER,10,"ROLE_ADMIN");
+ Authentication other=CostingServiceTest.auth(AccountPrincipal.AccountType.USER,20,"ROLE_ADMIN");
+ CostingDtos.Sheet source; long warehouse,location;
+ @BeforeEach void setup() {
+  db.execute("TRUNCATE factory_costing_sheets,factory_warehouses,factory_receiving_idempotency CASCADE");
+  when(users.findById(7L)).thenReturn(Optional.of(User.builder().id(7L).shopId(10L).role(Role.ADMIN).build()));
+  when(shops.findById(10L)).thenReturn(Optional.of(Shop.builder().id(10L).businessType("FACTORY").region(ShopRegion.MYANMAR).build()));
+  var draft=costing.create(auth,new CostingDtos.Save("Rice",null,List.of(CostingCalculatorTest.input())));
+  source=costing.finalizeSheet(auth,draft.id(),draft.version());
+  warehouse=((Number)receiving.warehouse(auth,null,new Place("Main",true)).get("id")).longValue();
+  location=((Number)receiving.location(auth,warehouse,null,new Place("Shelf A",true)).get("id")).longValue();
+ }
+ Save request(String batch,BigDecimal actual,String reason,Long version) {return new Save(source.id(),source.items().getFirst().id(),source.version(),version,actual,reason,batch,warehouse,location,LocalDate.of(2026,10,21),null,"Test");}
+ Save standard(String batch) {return request(batch,new BigDecimal("18"),null,null);}
+ long count(String table) {return db.queryForObject("select count(*) from "+table,Long.class);}
+ JsonNode create(String key,String batch) {return receiving.create(auth,key,standard(batch));}
+ @Test void finalizedLookupAndDraftSnapshotWithoutStockMutation() throws Exception {
+  var s=receiving.lookup(auth,"FC-"+source.id()+"-"+source.items().getFirst().id());
+  assertThat(s.path("expectedQuantity").decimalValue()).isEqualByComparingTo("18");
+  var draft=create("create-001"," batch-a ");
+  java.nio.file.Files.writeString(java.nio.file.Path.of("target/receiving-response-example.json"),new com.fasterxml.jackson.databind.ObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsString(draft));
+  assertThat(draft.path("status").asText()).isEqualTo("DRAFT");assertThat(draft.path("snapshot").path("productName").asText()).isEqualTo("Rice");
+  assertThat(draft.path("referenceValue").decimalValue()).isEqualByComparingTo(source.items().getFirst().calculation().values().get("costPerUnit").multiply(new BigDecimal("18")));
+  assertThat(count("factory_finished_balances")).isZero();assertThat(count("factory_finished_movements")).isZero();
+ }
+ @Test void sourceEligibilityAndVersion() {
+  var draft=costing.copy(auth,source.id(),source.version());
+  var r=new Save(draft.id(),draft.items().getFirst().id(),draft.version(),null,new BigDecimal("18"),null,"a",warehouse,location,LocalDate.now(),null,null);
+  assertThatThrownBy(()->receiving.create(auth,"draft-source",r)).hasMessageContaining("Finalized");
+  db.update("update factory_costing_items set snapshot=null where id=?",draft.items().getFirst().id());
+  db.update("update factory_costing_sheets set status='FINALIZED',finalized_at=now(),version=version+1 where id=?",draft.id());
+  var incomplete=new Save(draft.id(),draft.items().getFirst().id(),draft.version()+1,null,new BigDecimal("18"),null,"a",warehouse,location,LocalDate.now(),null,null);
+  assertThatThrownBy(()->receiving.create(auth,"incomplete-source",incomplete)).hasMessageContaining("Complete costing");
+  var stale=new Save(source.id(),source.items().getFirst().id(),source.version()+1,null,new BigDecimal("18"),null,"a",warehouse,location,LocalDate.now(),null,null);
+  assertThatThrownBy(()->receiving.create(auth,"stale-source",stale)).hasMessageContaining("source changed");
+ }
+ @Test void validationAndInactiveLocation() {
+  assertThatThrownBy(()->receiving.create(auth,"variance-test",request("a",new BigDecimal("17"),"  ",null))).hasMessageContaining("Variance");
+  assertThatThrownBy(()->receiving.create(auth,"fraction-test",request("a",new BigDecimal("1.5"),"Reason",null))).hasMessageContaining("whole");
+  var r=standard("a");var expired=new Save(r.costingSheetId(),r.costingItemId(),r.sourceVersion(),null,r.actualQuantity(),null,r.batch(),warehouse,location,r.receivedDate(),r.receivedDate().minusDays(1),null);
+  assertThatThrownBy(()->receiving.create(auth,"expiry-test",expired)).hasMessageContaining("date");
+  receiving.location(auth,warehouse,location,new Place("Shelf A",false));
+  assertThatThrownBy(()->create("inactive-test","a")).hasMessageContaining("Active");
+  receiving.location(auth,warehouse,location,new Place("Shelf A",true));
+  var bad=new Save(r.costingSheetId(),r.costingItemId(),r.sourceVersion(),null,r.actualQuantity(),null,r.batch(),warehouse,99999L,r.receivedDate(),null,null);
+  assertThatThrownBy(()->receiving.create(auth,"invalid-location",bad)).hasMessageContaining("Active");
+ }
+ @Test void createAndConfirmRetriesAndPayloadConflicts() {
+  var draft=create("create-retry","a");assertThat(create("create-retry","a")).isEqualTo(draft);
+  assertThatThrownBy(()->create("create-retry","b")).hasMessageContaining("different payload");
+  long id=draft.path("id").asLong();var done=receiving.confirm(auth,id,"confirm-retry",new Version(0L));
+  assertThat(receiving.confirm(auth,id,"confirm-retry",new Version(0L))).isEqualTo(done);
+  assertThatThrownBy(()->receiving.confirm(auth,id,"confirm-retry",new Version(1L))).hasMessageContaining("different payload");
+  assertThat(count("factory_finished_movements")).isEqualTo(1);
+  assertThat(db.queryForObject("select quantity from factory_finished_balances",BigDecimal.class)).isEqualByComparingTo("18");
+  assertThat(done.path("confirmedBy").asLong()).isEqualTo(7);assertThat(done.path("confirmedAt").isNull()).isFalse();
+  assertThatThrownBy(()->receiving.update(auth,id,request("a",new BigDecimal("18"),null,1L))).hasMessageContaining("Only draft");
+  assertThatThrownBy(()->receiving.cancel(auth,id,new Version(1L))).hasMessageContaining("Only draft");
+ }
+ @Test void normalizedBatchAndExplicitDifferentBatch() {
+  create("batch-first","batch a");assertThatThrownBy(()->create("batch-second"," BATCH A ")).hasMessageContaining("active receipt");
+  var second=create("batch-third","batch b");receiving.confirm(auth,second.path("id").asLong(),"confirm-batch",new Version(0L));
+  var lookup=receiving.lookup(auth,"FC-"+source.id()+"-"+source.items().getFirst().id());assertThat(lookup.path("previousConfirmedQuantity").decimalValue()).isEqualByComparingTo("18");
+ }
+ @Test void optimisticUpdatesAndCancellation() {
+  var draft=create("draft-update","a");long id=draft.path("id").asLong();
+  var saved=receiving.update(auth,id,request("a",new BigDecimal("17"),"Damaged one",0L));assertThat(saved.path("version").asLong()).isEqualTo(1);
+  assertThat(saved.path("difference").decimalValue()).isEqualByComparingTo("-1");
+  assertThatThrownBy(()->receiving.update(auth,id,request("a",new BigDecimal("18"),null,0L))).hasMessageContaining("changed");
+  assertThatThrownBy(()->receiving.confirm(auth,id,"stale-confirm",new Version(0L))).hasMessageContaining("changed");
+  receiving.cancel(auth,id,new Version(1L));assertThat(count("factory_finished_movements")).isZero();create("replacement-key","A");
+ }
+ @Test void sourceVersionRecheckedAtConfirmation() {
+  create("source-version","a");
+  // Removing an unreferenced sibling legitimately increments the finalized sheet version.
+  // Use a separate two-item sheet to exercise this supported API.
+  var two=costing.create(auth,new CostingDtos.Save("Two",null,List.of(CostingCalculatorTest.input(),CostingCalculatorTest.input("clientItemId","two"))));
+  source=costing.finalizeSheet(auth,two.id(),two.version());var receipt=create("source-two","a");
+  costing.deleteItem(auth,source.id(),source.items().get(1).id(),source.version());
+  assertThatThrownBy(()->receiving.confirm(auth,receipt.path("id").asLong(),"source-stale",new Version(0L))).hasMessageContaining("source changed");
+  assertThat(count("factory_finished_movements")).isZero();
+ }
+ @Test void sourceDeletionIsProtectedIncludingCancelledHistory() {
+  var draft=create("delete-protection","a");receiving.cancel(auth,draft.path("id").asLong(),new Version(0L));
+  assertThatThrownBy(()->costing.deleteItem(auth,source.id(),source.items().getFirst().id(),source.version())).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+  assertThatThrownBy(()->costing.delete(auth,source.id(),source.version())).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+  assertThat(costing.get(auth,source.id()).items()).hasSize(1);
+ }
+ @Test void crossShopIdsBarcodeLocationsAndKeysNeverLeak() {
+  var draft=create("shared-key","a");
+  when(users.findById(7L)).thenReturn(Optional.of(User.builder().id(7L).shopId(20L).role(Role.ADMIN).build()));
+  when(shops.findById(20L)).thenReturn(Optional.of(Shop.builder().id(20L).businessType("FACTORY").region(ShopRegion.MYANMAR).build()));
+  assertThatThrownBy(()->receiving.get(other,draft.path("id").asLong())).hasMessageContaining("404");
+  assertThatThrownBy(()->receiving.lookup(other,"FC-"+source.id()+"-"+source.items().getFirst().id())).hasMessageContaining("404");
+  assertThatThrownBy(()->receiving.create(other,"shared-key",standard("a"))).hasMessageContaining("404");
+  assertThat(receiving.history(other,0,20,null,null,null,null,null,null).getTotalElements()).isZero();
+  assertThat(receiving.balances(other)).isEmpty();assertThat(receiving.locations(other,warehouse)).isEmpty();
+ }
+ @Test void simultaneousConfirmationExactlyOneMovement() throws Exception {
+  var draft=create("concurrent-create","a");long id=draft.path("id").asLong();var pool=Executors.newFixedThreadPool(2);var gate=new CountDownLatch(1);
+  try {
+   Callable<JsonNode> task=()->{gate.await();return receiving.confirm(auth,id,"concurrent-confirm",new Version(0L));};
+   var one=pool.submit(task);var two=pool.submit(task);gate.countDown();
+   assertThat(one.get(20,TimeUnit.SECONDS)).isEqualTo(two.get(20,TimeUnit.SECONDS));
+   assertThat(count("factory_finished_movements")).isEqualTo(1);assertThat(db.queryForObject("select quantity from factory_finished_balances",BigDecimal.class)).isEqualByComparingTo("18");
+  } finally {pool.shutdownNow();}
+ }
+ @Test void rollbackAfterMovementInsertionLeavesNoPartialStock() {
+  var draft=create("rollback-create","a");long id=draft.path("id").asLong();
+  db.execute("CREATE FUNCTION fail_receiving_confirmation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.status='CONFIRMED' THEN RAISE EXCEPTION 'injected failure'; END IF; RETURN NEW; END $$");
+  db.execute("CREATE TRIGGER test_failure BEFORE UPDATE ON factory_receivings FOR EACH ROW EXECUTE FUNCTION fail_receiving_confirmation()");
+  try {assertThatThrownBy(()->receiving.confirm(auth,id,"rollback-confirm",new Version(0L))).isInstanceOf(org.springframework.dao.DataAccessException.class);}
+  finally {db.execute("DROP TRIGGER test_failure ON factory_receivings");db.execute("DROP FUNCTION fail_receiving_confirmation()");}
+  assertThat(count("factory_finished_movements")).isZero();assertThat(count("factory_finished_balances")).isZero();
+  assertThat(receiving.get(auth,id).path("status").asText()).isEqualTo("DRAFT");
+  receiving.confirm(auth,id,"rollback-confirm",new Version(0L));assertThat(count("factory_finished_movements")).isEqualTo(1);
+ }
+ @Test void databaseConstraintsAndHistoricalImmutability() {
+  var draft=create("constraints-key","a");long id=draft.path("id").asLong();
+  assertThatThrownBy(()->db.update("update factory_receivings set actual_quantity=0 where id=?",id)).isInstanceOf(org.springframework.dao.DataAccessException.class);
+  assertThatThrownBy(()->db.update("update factory_receivings set shop_id=20 where id=?",id)).isInstanceOf(org.springframework.dao.DataAccessException.class);
+  receiving.confirm(auth,id,"constraint-confirm",new Version(0L));
+  assertThatThrownBy(()->db.update("insert into factory_finished_movements(shop_id,receiving_id,quantity,created_by) values(10,?,18,7)",id)).isInstanceOf(org.springframework.dao.DataAccessException.class);
+  assertThatThrownBy(()->db.update("delete from factory_receivings where id=?",id)).isInstanceOf(org.springframework.dao.DataAccessException.class);
+  assertThatThrownBy(()->db.update("update factory_finished_movements set quantity=19 where receiving_id=?",id)).isInstanceOf(org.springframework.dao.DataAccessException.class);
+ }
+ @Test void historyFiltersAreShopScopedAndPaginated() {
+  var first=create("history-one","a");create("history-two","b");
+  receiving.confirm(auth,first.path("id").asLong(),"history-confirm",new Version(0L));
+  assertThat(receiving.history(auth,0,1,null,null,null,null,null,null).getTotalElements()).isEqualTo(2);
+  assertThat(receiving.history(auth,0,20,Status.CONFIRMED,LocalDate.of(2026,10,21),LocalDate.of(2026,10,21),first.path("receivingNumber").asText(),first.path("barcode").asText(),"A").getTotalElements()).isEqualTo(1);
+  assertThat(receiving.history(auth,0,20,null,LocalDate.of(2026,10,22),null,null,null,null).isEmpty()).isTrue();
+ }
+ @Test void concurrentCreateWithChangedBatchCannotBypassIdempotency() throws Exception {
+  var pool=Executors.newFixedThreadPool(2);var gate=new CountDownLatch(1);
+  try {
+   Callable<Boolean> first=()->{gate.await();try {create("same-create-key","a");return true;}catch(org.springframework.web.server.ResponseStatusException e){assertThat(e.getStatusCode().value()).isEqualTo(409);return false;}};
+   Callable<Boolean> second=()->{gate.await();try {create("same-create-key","b");return true;}catch(org.springframework.web.server.ResponseStatusException e){assertThat(e.getStatusCode().value()).isEqualTo(409);return false;}};
+   var one=pool.submit(first);var two=pool.submit(second);gate.countDown();
+   assertThat(List.of(one.get(20,TimeUnit.SECONDS),two.get(20,TimeUnit.SECONDS))).containsExactlyInAnyOrder(true,false);
+   assertThat(count("factory_receivings")).isEqualTo(1);
+  } finally {pool.shutdownNow();}
+ }
+ @Test void concurrentDifferentConfirmKeysCannotDuplicateStock() throws Exception {
+  var receipt=create("different-create","a");long id=receipt.path("id").asLong();var pool=Executors.newFixedThreadPool(2);var gate=new CountDownLatch(1);
+  try {
+   List<Future<Boolean>> results=new ArrayList<>();
+   for(String key:List.of("different-confirm-1","different-confirm-2")) results.add(pool.submit(()->{gate.await();try {receiving.confirm(auth,id,key,new Version(0L));return true;}catch(org.springframework.web.server.ResponseStatusException e){assertThat(e.getStatusCode().value()).isEqualTo(409);return false;}}));
+   gate.countDown();assertThat(List.of(results.get(0).get(20,TimeUnit.SECONDS),results.get(1).get(20,TimeUnit.SECONDS))).containsExactlyInAnyOrder(true,false);
+   assertThat(count("factory_finished_movements")).isEqualTo(1);
+   assertThat(db.queryForObject("select quantity from factory_finished_balances",BigDecimal.class)).isEqualByComparingTo("18");
+  } finally {pool.shutdownNow();}
+ }
+ @Test void apiValidationErrorsAndDeletionConflictAreStructured() throws Exception {
+  var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(new ReceivingController(receiving),new CostingController(costing))
+   .setControllerAdvice(new ReceivingExceptionHandler(),new com.binhlaig.pos.common.GlobalExceptionHandler()).build();
+  mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/factory/receivings").principal(auth).contentType("application/json").content("{}"))
+   .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isBadRequest()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.error").exists());
+  var receipt=create("http-constraint","a");
+  mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/factory/costings/"+source.id()+"?version="+source.version()).principal(auth))
+   .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isConflict()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Costing history")));
+ }
+ @Test void ownerFactoryAndValidatedAccountRequired() {
+  assertThatThrownBy(()->receiving.warehouses(null)).hasMessageContaining("401");
+  for(var denied:List.of(CostingServiceTest.auth(AccountPrincipal.AccountType.STAFF,10,"ROLE_ADMIN"),CostingServiceTest.auth(AccountPrincipal.AccountType.USER,10,"ROLE_CASHIER")))
+   assertThatThrownBy(()->receiving.warehouses(denied)).hasMessageContaining("403");
+  when(shops.findById(10L)).thenReturn(Optional.of(Shop.builder().id(10L).businessType("RESTAURANT").build()));
+  assertThatThrownBy(()->receiving.warehouses(auth)).hasMessageContaining("403");
+ }
+}

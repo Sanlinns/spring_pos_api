@@ -24,6 +24,8 @@ public class CostingController {
     @DeleteMapping("/{id}") public ResponseEntity<Void> delete(Authentication a, @PathVariable Long id, @RequestParam Long version) {
         service.delete(a, id, version); return ResponseEntity.noContent().build();
     }
+    @DeleteMapping("/{id}/items/{itemId}") public Sheet deleteItem(Authentication a, @PathVariable Long id,
+            @PathVariable Long itemId, @RequestParam Long version) { return service.deleteItem(a, id, itemId, version); }
     @PostMapping("/{id}/finalize") public Sheet finalizeSheet(Authentication a, @PathVariable Long id, @RequestBody Version r) { return service.finalizeSheet(a, id, r.version()); }
     @PostMapping("/{id}/copy") public Sheet copy(Authentication a, @PathVariable Long id, @RequestBody Version r) { return service.copy(a, id, r.version()); }
     @PutMapping(value="/{id}/items/{itemId}/images/{slot}", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)

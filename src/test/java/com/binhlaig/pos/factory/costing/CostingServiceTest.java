@@ -59,7 +59,8 @@ class CostingServiceTest {
         assertThat(sheet.getItems().getFirst().getSnapshot()).isNotNull();
         assertThat(service.finalizeSheet(auth,1L,0L)).isEqualTo(finalized);
         assertThatThrownBy(() -> service.update(auth,1L,new Save("changed",0L,List.of()))).hasMessageContaining("409");
-        assertThatThrownBy(() -> service.delete(auth,1L,0L)).hasMessageContaining("409");
+        assertThatThrownBy(() -> service.deleteImage(auth,1L,2L,Slot.ORIGINAL,0L)).hasMessageContaining("409");
+        assertThatThrownBy(() -> service.upload(auth,1L,2L,Slot.ORIGINAL,0L,new MockMultipartFile("file",new byte[]{1}))).hasMessageContaining("409");
         var copied=service.copy(auth,1L,0L); assertThat(copied.status()).isEqualTo(CostingSheet.Status.DRAFT);
         assertThat(copied.currencyCode()).isEqualTo("MMK");
     }
@@ -69,7 +70,7 @@ class CostingServiceTest {
         var other=auth(AccountPrincipal.AccountType.USER,20,"ROLE_ADMIN");
         for (org.assertj.core.api.ThrowableAssert.ThrowingCallable call : List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(
                 ()->service.get(other,1L),()->service.update(other,1L,new Save("x",0L,List.of())),
-                ()->service.delete(other,1L,0L),()->service.finalizeSheet(other,1L,0L),()->service.copy(other,1L,0L),
+                ()->service.delete(other,1L,0L),()->service.deleteItem(other,1L,2L,0L),()->service.finalizeSheet(other,1L,0L),()->service.copy(other,1L,0L),
                 ()->service.image(other,1L,2L,Slot.ORIGINAL),()->service.upload(other,1L,2L,Slot.ORIGINAL,0L,new MockMultipartFile("file",new byte[]{1})),
                 ()->service.deleteImage(other,1L,2L,Slot.PACKAGED,0L)))
             assertThatThrownBy(call).hasMessageContaining("404");
@@ -133,5 +134,52 @@ class CostingServiceTest {
             mvc.perform(post("/api/factory/costings").principal(auth).contentType("application/json")
                     .content("{\"title\":\"x\",\"items\":[{"+field+"}]}"))
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").exists());
+    }
+    private MockMvc deletionApi() {
+        return MockMvcBuilders.standaloneSetup(new CostingController(service))
+                .setControllerAdvice(new CostingExceptionHandler(),new GlobalExceptionHandler()).build();
+    }
+    @Test void deleteEndpointsAllowBothStatusesAndReturnExpectedResponses() throws Exception {
+        MockMvc mvc=deletionApi();
+        for(CostingSheet.Status status:CostingSheet.Status.values()) {
+            sheet.setStatus(CostingSheet.Status.DRAFT);
+            // Reinsert the fixture for the second controller call; repository deletion is mocked.
+            if(sheet.getItems().isEmpty()) {
+                CostingItem i=new CostingItem();i.setId(2L);i.setClientItemId("local-1");i.setInputs(CostingCalculatorTest.input());
+                sheet.getItems().add(i);
+            }
+            if(status==CostingSheet.Status.FINALIZED)service.finalizeSheet(auth,1L,0L);
+            mvc.perform(delete("/api/factory/costings/1/items/2?version=0").principal(auth))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty())
+                    .andExpect(jsonPath("$.status").value(status.name()))
+                    .andExpect(jsonPath("$.totals.totalItems").value(0));
+            mvc.perform(delete("/api/factory/costings/1?version=0").principal(auth))
+                    .andExpect(status().isNoContent()).andExpect(content().string(""));
+        }
+        verify(repo,times(2)).delete(sheet);
+    }
+    @Test void deletionEndpointsValidateVersionsMissingRecordsAndAuthorization() throws Exception {
+        MockMvc mvc=deletionApi();
+        for(String path:List.of("/api/factory/costings/1","/api/factory/costings/1/items/2")) {
+            mvc.perform(delete(path+"?version=1").principal(auth)).andExpect(status().isConflict());
+            for(String query:List.of("","?version=-1","?version=oops"))
+                mvc.perform(delete(path+query).principal(auth)).andExpect(status().isBadRequest());
+            mvc.perform(delete(path+"?version=0")).andExpect(status().isUnauthorized());
+            for(Authentication denied:List.of(auth(AccountPrincipal.AccountType.STAFF,10,"ROLE_ADMIN"),
+                    auth(AccountPrincipal.AccountType.USER,10,"ROLE_CASHIER")))
+                mvc.perform(delete(path+"?version=0").principal(denied)).andExpect(status().isForbidden());
+            shop.setBusinessType("RESTAURANT");
+            mvc.perform(delete(path+"?version=0").principal(auth)).andExpect(status().isForbidden());
+            shop.setBusinessType("FACTORY");
+        }
+        mvc.perform(delete("/api/factory/costings/999?version=0").principal(auth)).andExpect(status().isNotFound());
+        mvc.perform(delete("/api/factory/costings/999/items/2?version=0").principal(auth)).andExpect(status().isNotFound());
+        mvc.perform(delete("/api/factory/costings/1/items/999?version=0").principal(auth)).andExpect(status().isNotFound());
+        when(users.findById(7L)).thenReturn(Optional.of(User.builder().id(7L).shopId(20L).role(Role.ADMIN).build()));
+        when(shops.findById(20L)).thenReturn(Optional.of(Shop.builder().id(20L).businessType("FACTORY").build()));
+        var other=auth(AccountPrincipal.AccountType.USER,20,"ROLE_ADMIN");
+        for(String path:List.of("/api/factory/costings/1","/api/factory/costings/1/items/2"))
+            mvc.perform(delete(path+"?version=0").principal(other)).andExpect(status().isNotFound());
+        verify(repo,never()).delete(any());verify(repo,never()).flush();verifyNoInteractions(photos);
     }
 }

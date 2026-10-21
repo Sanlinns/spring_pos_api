@@ -16,7 +16,8 @@ disallowed accounts/business: 403; inaccessible records: 404; stale version/read
 | GET | base | `page=0&size=20&search=rice&status=DRAFT`; Spring Page, size 1–100, newest first |
 | GET | `/{id}` | Full sheet including items, readiness and totals |
 | PUT | `/{id}` | Whole-sheet Save body with current version; full updated sheet |
-| DELETE | `/{id}?version=0` | Draft only; 204 |
+| DELETE | `/{id}?version=0` | Permanently delete DRAFT or FINALIZED sheet, items and photos; 204 |
+| DELETE | `/{id}/items/{itemId}?version=0` | Permanently delete one item in either status; 200 with updated sheet |
 | POST | `/{id}/finalize` | `{"version":0}`; full finalized sheet |
 | POST | `/{id}/copy` | `{"version":1}`; new independent draft, same currency, independent photo files |
 | PUT | `/{id}/items/{itemId}/images/{slot}?version=0` | multipart `file`; full updated sheet |
@@ -114,9 +115,16 @@ Zero revenue yields null margin. Combined margin uses aggregate revenue and cost
 Frontend display rounding is separate and must not overwrite inputs or authoritative calculations.
 
 Finalization stores authoritative per-item snapshots and calculationVersion=1, and makes the sheet,
-items and photos read-only. Copy to edit. Saved currency is immutable, including when shop region
+items and photos read-only for ordinary updates and image mutations. Dedicated sheet/item DELETE
+operations remain available to the authenticated FACTORY owner with the current version. Item deletion
+preserves all sibling IDs, client IDs, inputs, image slots and calculation snapshots; totals use the
+remaining items. Status, title, currency and finalizedAt stay unchanged, including when the last item
+is deleted and an empty sheet is retained. Use the returned version for subsequent requests.
+Copy to edit. Saved currency is immutable, including when shop region
 changes; new sheets use the existing RegionCurrency service, copies preserve source currency.
-V36 adds tables only; previously applied migrations are unchanged. JSONB preserves nullable input
+V36 creates the costing schema. V37 replaces its guards to permit deletion and parent timestamp/version
+updates while keeping finalized business fields and surviving items immutable. Applied migrations
+are unchanged. JSONB preserves nullable input
 DTOs and snapshots. Stored generated PostgreSQL NUMERIC(24,6) input columns and constraints provide
 typed purchase/quantity/pricing fields without maintaining a second independently writable input set.
 Stable client IDs and server IDs have separate meanings; `displayOrder` derives from request order.
@@ -177,7 +185,8 @@ Default `./private-costing-photos`; generated filenames and restricted storage-k
 if changing byte limits, align `spring.servlet.multipart.max-file-size` and `max-request-size` too.
 Storage is behind PhotoStorage for later replacement. Database stores keys and decoded format/size/dimensions.
 Replacement writes the new file first, cleans it on database rollback, and only deletes the old file
-after commit. Item/draft deletion also cleans files after commit. Cleanup I/O failures are logged;
+after commit. Item/sheet deletion in either status also cleans files after commit; rollback retains
+the existing photos. Cleanup I/O failures are logged;
 monitor logs and reconcile orphan files against database keys. A process crash between file write
 and transaction completion can leave an orphan: include orphan reconciliation in operations/backups.
 Do not mount this directory beneath a public static route or serve it directly from a reverse proxy.
@@ -187,13 +196,13 @@ Do not mount this directory beneath a public static route or serve it directly f
 Run `./mvnw.cmd test` and `./mvnw.cmd package` on Windows. PostgreSQL suite follows existing opt-in
 disposable-database tests: set COSTING_TEST_URL ending `/costing_test` and COSTING_TEST_PASSWORD.
 It creates/drops only random test schemas, baselines V35 with minimal referenced parent tables,
-applies V36 through Flyway, and validates JPA mappings against PostgreSQL. Never point it at production.
+applies V36 and V37 through Flyway, and validates JPA mappings against PostgreSQL. Never point it at production.
 Normal application context tests additionally require the project's configured PostgreSQL and JWT secret.
 
-Verification on 2026-10-20: all 24 costing tests passed, including 5 tests on disposable PostgreSQL
-16 with real Flyway V36, Hibernate validation, concurrent updates and filesystem transactions.
-Full `mvnw.cmd package` ran 192 tests: 1 failure, 1 error, 47 skipped (existing opt-in tests).
-Existing blockers: SessionConfigurationTest expects default refresh TTL 64800 but the repository
-configuration already uses 72000; PosApplicationTests cannot initialize a clean database because
-existing migration V26 references missing `pos_receipts`. Neither applied migration nor session defaults
-were changed. Separate `mvnw.cmd -DskipTests package` verifies compilation and executable packaging.
+Verification on 2026-10-20: all 30 costing tests passed, including 9 tests on disposable PostgreSQL
+16 with real Flyway V36/V37, Hibernate validation, concurrent updates and filesystem transactions.
+Deletion coverage includes both statuses, sibling snapshot preservation, empty sheets, controller
+statuses, authorization/version errors, committed file cleanup and rollback preservation.
+Full `mvnw.cmd package` ran 198 tests: 0 failures, 1 error, 47 skipped (existing opt-in tests).
+PosApplicationTests cannot initialize a clean database because existing migration V26 references
+missing `pos_receipts`. Tests were not disabled, and previously applied migrations were not changed.
