@@ -51,6 +51,7 @@ class StockIntegrationTest {
     @Import({StockService.class, StockRequestService.class, ProductService.class,
             PosReceiptService.class, RestaurantPaymentService.class})
     static class Config {}
+    @org.springframework.test.context.bean.override.mockito.MockitoBean com.binhlaig.pos.factory.stock.FactoryStockService factoryStock;
 
     @DynamicPropertySource static void database(DynamicPropertyRegistry registry) {
         String url = System.getenv("STOCK_TEST_URL");

@@ -59,6 +59,7 @@ public class RestaurantOpenOrderService {
     private final ObjectMapper objectMapper;
     private final PlanLimitService planLimitService;
     private final ProductRepository productRepository;
+    private final com.binhlaig.pos.factory.stock.FactoryStockService factoryStock;
     private final KitchenTicketRepository kitchenTicketRepository;
     private final KitchenTicketItemRepository kitchenTicketItemRepository;
 
@@ -437,7 +438,7 @@ public class RestaurantOpenOrderService {
                 throw new IllegalStateException(
                         product.getProductName() + " is currently unavailable for sale.");
             }
-            if (zeroIfNull(product.getProductQuantityAmount()).compareTo(BigDecimal.ZERO) <= 0) {
+            if (!factoryStock.mapped(product) && zeroIfNull(product.getProductQuantityAmount()).compareTo(BigDecimal.ZERO) <= 0) {
                 throw new IllegalArgumentException(product.getProductName() + " is out of stock.");
             }
         }

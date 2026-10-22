@@ -30,6 +30,7 @@ public class RestaurantPaymentService {
     private final ObjectMapper objectMapper;
     private final ProductRepository productRepository;
     private final PlanLimitService planLimitService;
+    private final com.binhlaig.pos.factory.stock.FactoryStockService factoryStock;
     private final com.binhlaig.pos.modules.product.StockService stockService;
     private final com.binhlaig.pos.modules.product.StockRequestService stockRequests;
 
@@ -214,7 +215,7 @@ public class RestaurantPaymentService {
 
             BigDecimal available = zeroIfNull(product.getProductQuantityAmount());
             BigDecimal requested = BigDecimal.valueOf(cartQty);
-            if (available.compareTo(requested) < 0) {
+            if (!factoryStock.mapped(product) && available.compareTo(requested) < 0) {
                 String productName = product.getProductName() == null || product.getProductName().isBlank()
                         ? required(item.getItemName(), "itemName is required")
                         : product.getProductName();

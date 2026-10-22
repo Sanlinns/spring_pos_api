@@ -29,6 +29,7 @@ public class PosReceiptService {
     private final PosReceiptRepository receiptRepository;
     private final ProductRepository productRepository;
     private final PlanLimitService planLimitService;
+    private final com.binhlaig.pos.factory.stock.FactoryStockService factoryStock;
     private final com.binhlaig.pos.modules.product.StockService stockService;
     private final com.binhlaig.pos.modules.product.StockRequestService stockRequests;
 
@@ -151,7 +152,7 @@ public class PosReceiptService {
         BigDecimal currentStock = nullToZero(product.getProductQuantityAmount());
         BigDecimal soldQtyValue = BigDecimal.valueOf(soldQty);
 
-        if (currentStock.compareTo(soldQtyValue) < 0) {
+        if (!factoryStock.mapped(product) && currentStock.compareTo(soldQtyValue) < 0) {
             throw new IllegalArgumentException(
                     product.getProductName()
                             + " stock မလုံလောက်ပါ။ Available: "

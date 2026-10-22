@@ -9,7 +9,7 @@ import static org.mockito.Mockito.*;
 
 class StockServiceTest {
     private final StockMovementRepository movements = mock(StockMovementRepository.class);
-    private final StockService service = new StockService(movements);
+    private final StockService service = new StockService(movements, org.mockito.Mockito.mock(com.binhlaig.pos.factory.stock.FactoryStockService.class));
 
     private Product product(String opening) {
         Product p = Product.builder().id(1L).productQuantityAmount(new BigDecimal(opening)).build();

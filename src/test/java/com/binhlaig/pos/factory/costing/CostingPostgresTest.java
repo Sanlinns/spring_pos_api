@@ -56,7 +56,7 @@ class CostingPostgresTest {
         photoDir=Files.createTempDirectory("costing-photos-");
         try(Connection c=connect();Statement s=c.createStatement()) {
             s.execute("CREATE SCHEMA "+SCHEMA);s.execute("SET search_path TO "+SCHEMA);
-            s.execute("CREATE TABLE shops(id bigint PRIMARY KEY); CREATE TABLE users(id bigint PRIMARY KEY); INSERT INTO shops VALUES(10),(20); INSERT INTO users VALUES(7)");
+            s.execute("CREATE TABLE products(id bigint PRIMARY KEY); CREATE TABLE shops(id bigint PRIMARY KEY); CREATE TABLE users(id bigint PRIMARY KEY); INSERT INTO shops VALUES(10),(20); INSERT INTO users VALUES(7)");
         }
         r.add("spring.datasource.url",CostingPostgresTest::url);
         r.add("spring.datasource.username",()->"postgres");

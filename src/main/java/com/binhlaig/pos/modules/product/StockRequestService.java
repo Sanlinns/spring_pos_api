@@ -28,6 +28,10 @@ public class StockRequestService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "requestId is required (1-100 letters, digits, underscore or hyphen)");
         }
+        // Global per-shop order: shop advisory lock, request lock, product/balance rows.
+        // Shared with Receiving; serializes arbitrary cart order across API instances.
+        entityManager.createNativeQuery("select 1 from pg_advisory_xact_lock(:shop)")
+                .setParameter("shop", shopId).getSingleResult();
         // Serializes retries even before a row exists; released on commit/rollback.
         entityManager.createNativeQuery("select 1 from pg_advisory_xact_lock(hashtextextended(:key, 0))")
                 .setParameter("key", "stock-request:" + shopId + ":" + requestId).getSingleResult();

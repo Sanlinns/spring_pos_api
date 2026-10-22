@@ -66,6 +66,7 @@ class SessionIntegrationTest {
             com.binhlaig.pos.me.MeController.class, com.binhlaig.pos.me.MeService.class,
             com.binhlaig.pos.receipt.controller.PosReceiptController.class, AccountContextService.class, com.binhlaig.pos.receipt.service.PosReceiptService.class, com.binhlaig.pos.modules.product.ProductController.class, com.binhlaig.pos.modules.product.ProductService.class, com.binhlaig.pos.modules.product.StockService.class, com.binhlaig.pos.modules.product.StockRequestService.class, com.binhlaig.pos.shop.ShopSettingsController.class, com.binhlaig.pos.shop.ShopSettingsService.class, com.binhlaig.pos.shopfeature.ShopFeatureController.class, com.binhlaig.pos.receiptsetting.controller.ReceiptSettingController.class, com.binhlaig.pos.receiptsetting.service.ReceiptSettingService.class})
     static class Config {}
+    @org.springframework.test.context.bean.override.mockito.MockitoBean com.binhlaig.pos.factory.stock.FactoryStockService factoryStock;
     @RestController static class Probe {
         @GetMapping({"/api/owner/session-test", "/api/pos/session-test", "/api/admin/session-test"})
         String protectedResource() { return "ok"; }

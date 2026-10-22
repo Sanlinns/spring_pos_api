@@ -56,7 +56,7 @@ class RestaurantOpenOrderServiceTest {
                 authContext,
                 new ObjectMapper(),
                 planLimitService,
-                productRepository,
+                productRepository, org.mockito.Mockito.mock(com.binhlaig.pos.factory.stock.FactoryStockService.class),
                 kitchenTicketRepository,
                 kitchenTicketItemRepository
         );

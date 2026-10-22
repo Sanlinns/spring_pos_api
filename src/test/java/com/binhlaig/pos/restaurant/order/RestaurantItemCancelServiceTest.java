@@ -39,7 +39,7 @@ class RestaurantItemCancelServiceTest {
     @BeforeEach
     void setUp() {
         service = new RestaurantOpenOrderService(orderRepository, paymentRepository, tableRepository,
-                authContext, new ObjectMapper(), planLimitService, productRepository,
+                authContext, new ObjectMapper(), planLimitService, productRepository, org.mockito.Mockito.mock(com.binhlaig.pos.factory.stock.FactoryStockService.class),
                 ticketRepository, ticketItemRepository);
         when(authContext.fromAuthorizationHeader(AUTH)).thenReturn(new RestaurantSession(SHOP, "S10"));
     }

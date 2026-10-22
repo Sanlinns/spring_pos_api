@@ -23,7 +23,7 @@ class PosReceiptAvailabilityTest {
                 .thenAnswer(inv -> ((java.util.function.Supplier<?>) inv.getArgument(5)).get());
         PosReceiptService service = new PosReceiptService(
                 receiptRepository, productRepository, mock(PlanLimitService.class),
-                mock(com.binhlaig.pos.modules.product.StockService.class), requests);
+                mock(com.binhlaig.pos.factory.stock.FactoryStockService.class), mock(com.binhlaig.pos.modules.product.StockService.class), requests);
         Product product = Product.builder().id(17L).productName("Coffee")
                 .productQuantityAmount(new BigDecimal("15")).availableForSale(deleted).deletedAt(deleted ? java.time.Instant.now() : null).build();
         when(productRepository.findByIdAndShopIdForUpdate(17L, 10L)).thenReturn(Optional.of(product));

@@ -13,6 +13,7 @@ import java.time.Instant;
 @Transactional(propagation = Propagation.MANDATORY)
 public class StockService {
     private final StockMovementRepository movements;
+    private final com.binhlaig.pos.factory.stock.FactoryStockService factoryStock;
 
     public void initialize(Product product) {
         BigDecimal opening = quantity(product.getProductQuantityAmount());
@@ -53,6 +54,7 @@ public class StockService {
     }
 
     public void sell(Product product, BigDecimal amount, String reference) {
+        if (factoryStock.sell(product, amount, reference)) return;
         amount = quantity(amount);
         if (amount.signum() <= 0) throw bad("Sale quantity must be positive");
         BigDecimal before = product.getProductQuantityAmount();
