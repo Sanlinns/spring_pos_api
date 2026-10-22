@@ -18,7 +18,19 @@ public class FactoryStockService {
         return Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from factory_pos_mappings where shop_id=? and product_id=?)", Boolean.class, product.getShopId(), product.getId()));
     }
 
+    /** Products have already been locked by ID under the shop/request lock. Lock every factory
+     * stock key before processing receipt lines so reversed carts acquire identical batch order. */
+    public void lockForProducts(long shop, java.util.Collection<Long> productIds) {
+        var ids=productIds.stream().distinct().sorted().toList();
+        if(ids.isEmpty())return;
+        var args=new java.util.ArrayList<Object>();args.add(shop);args.addAll(ids);
+        String placeholders=String.join(",",java.util.Collections.nCopies(ids.size(),"?"));
+        db.queryForList("select b.item_id from factory_finished_balances b join factory_receivings r on r.shop_id=b.shop_id and r.item_id=b.item_id and r.source_version=b.source_version and r.warehouse_id=b.warehouse_id and r.location_id=b.location_id and r.normalized_batch=b.batch join factory_pos_mappings m on m.shop_id=r.shop_id and m.receiving_id=r.id where b.shop_id=? and m.product_id in ("+placeholders+") and r.status='CONFIRMED' order by b.item_id,b.source_version,b.warehouse_id,b.location_id,b.batch for update of b",args.toArray());
+    }
+
     public boolean sell(Product product, BigDecimal sold, String reference) {
+        if(sold==null || sold.signum()<=0 || reference==null || reference.isBlank() || reference.length()>200)
+            throw new IllegalArgumentException("Positive sale quantity and reference required");
         var mappings=db.queryForList("select * from factory_pos_mappings where shop_id=? and product_id=?",product.getShopId(),product.getId());
         if(mappings.isEmpty()) {
             if(Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from shops where id=? and business_type='FACTORY')",Boolean.class,product.getShopId())))
@@ -26,10 +38,12 @@ public class FactoryStockService {
             return false;
         }
         var m=mappings.getFirst();
+        if(m.get("inventory_scope")!=null && !"WAREHOUSE".equals(m.get("inventory_scope")))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Shop/consignee inventory is not implemented; warehouse fallback is forbidden");
         BigDecimal quantity=sold.multiply((BigDecimal)m.get("stock_units_per_sale"));
-        if(quantity.signum()<=0 || quantity.stripTrailingZeros().scale()>0 || quantity.precision()>30)
+        if(quantity.signum()<=0 || quantity.stripTrailingZeros().scale()>0 || quantity.compareTo(BigDecimal.TEN.pow(30))>=0)
             throw new IllegalArgumentException("Sale must convert to a positive whole stock quantity");
-        var rows=db.queryForList("select b.quantity from factory_finished_balances b join factory_receivings r on r.shop_id=b.shop_id and r.item_id=b.item_id and r.source_version=b.source_version and r.warehouse_id=b.warehouse_id and r.location_id=b.location_id and r.normalized_batch=b.batch where r.shop_id=? and r.id=? and r.status='CONFIRMED' for update of b",product.getShopId(),m.get("receiving_id"));
+        var rows=db.queryForList("select b.quantity from factory_finished_balances b join factory_receivings r on r.shop_id=b.shop_id and r.item_id=b.item_id and r.source_version=b.source_version and r.warehouse_id=b.warehouse_id and r.location_id=b.location_id and r.normalized_batch=b.batch join factory_warehouses w on w.shop_id=r.shop_id and w.id=r.warehouse_id join factory_locations l on l.shop_id=r.shop_id and l.warehouse_id=r.warehouse_id and l.id=r.location_id where r.shop_id=? and r.id=? and r.status='CONFIRMED' and w.active and l.active for update of b",product.getShopId(),m.get("receiving_id"));
         if(rows.isEmpty() || ((BigDecimal)rows.getFirst().get("quantity")).compareTo(quantity)<0)
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Insufficient Factory stock");
         db.update("update factory_finished_balances b set quantity=b.quantity-? from factory_receivings r where r.shop_id=? and r.id=? and r.shop_id=b.shop_id and r.item_id=b.item_id and r.source_version=b.source_version and r.warehouse_id=b.warehouse_id and r.location_id=b.location_id and r.normalized_batch=b.batch",quantity,product.getShopId(),m.get("receiving_id"));

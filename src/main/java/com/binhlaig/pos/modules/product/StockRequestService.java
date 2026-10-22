@@ -21,6 +21,17 @@ public class StockRequestService {
     private final StockRequestRepository repository;
     private final ObjectMapper mapper;
 
+    /** Called after execute() acquires the shop/request locks; cart order never determines row lock order. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockProducts(Long shopId, java.util.Collection<Long> productIds) {
+        if (productIds == null || productIds.isEmpty() || productIds.stream().anyMatch(id -> id == null || id <= 0))
+            throw new IllegalArgumentException("Positive product IDs required");
+        var ids = productIds.stream().distinct().sorted().toList();
+        var locked = entityManager.createNativeQuery("select id from products where shop_id=:shop and id in (:ids) order by id for update")
+                .setParameter("shop", shopId).setParameter("ids", ids).getResultList();
+        if (locked.size() != ids.size()) throw new IllegalArgumentException("Product not found in this shop.");
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public <T> T execute(Long shopId, String requestId, String channel, Object payload,
                          Class<T> responseType, Supplier<T> action) {

@@ -128,6 +128,10 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             return;
         }
 
+        // SSE completion uses an ASYNC dispatch. Retain this request's validated principal
+        // without creating an HTTP session or changing JWT/session validation rules.
+        new org.springframework.security.web.context.RequestAttributeSecurityContextRepository()
+                .saveContext(SecurityContextHolder.getContext(), request, response);
         filterChain.doFilter(request, response);
     }
 

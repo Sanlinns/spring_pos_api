@@ -59,6 +59,14 @@ public class PosReceiptService {
 
         planLimitService.assertCanCreateReceipt(userInfo.getShopId());
 
+        var productIds = request.getItems().stream().map(item -> {
+            if (item == null || item.getProductId() == null) throw new IllegalArgumentException("productId is required.");
+            try { return Long.valueOf(item.getProductId().trim()); }
+            catch (NumberFormatException invalid) { throw new IllegalArgumentException("Invalid productId"); }
+        }).toList();
+        stockRequests.lockProducts(userInfo.getShopId(), productIds);
+        factoryStock.lockForProducts(userInfo.getShopId(), productIds);
+
         PosReceipt receipt = PosReceipt.builder()
                 .receiptNo(generateReceiptNo())
 

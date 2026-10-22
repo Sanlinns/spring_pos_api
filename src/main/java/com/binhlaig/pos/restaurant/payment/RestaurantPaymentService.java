@@ -180,6 +180,12 @@ public class RestaurantPaymentService {
     }
 
     private void reduceStock(List<RestaurantPaymentItemRequest> items, Long shopId, String requestId, RestaurantOrder order) {
+        var productIds = items.stream().map(item -> {
+            if (item == null) throw new IllegalArgumentException("Restaurant order item is required");
+            return item.getProductId();
+        }).toList();
+        stockRequests.lockProducts(shopId, productIds);
+        factoryStock.lockForProducts(shopId, productIds);
         // Existing orders may complete, but archived products cannot be added or increased.
         java.util.Map<Long, Integer> existingQuantities = new java.util.HashMap<>();
         if (order.getId() != null) {

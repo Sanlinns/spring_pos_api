@@ -1,0 +1,244 @@
+# Factory inventory and checkout
+
+## Inspected flows and supported scope
+
+No applicable `AGENTS.md` was found in this backend or its ancestor project directories. The active Finished Receiving service, V38/V39 inventory schema, V40 checkout ledger/event log, POS products and quantity ledger, request idempotency service, POS receipt checkout, restaurant payment checkout, cart/open-order service, JWT/session filter, tests and frontend stock proxy were inspected before editing.
+
+The starting inventory is the balance posted by **confirmed Finished Receiving**, not the POS product's separate quantity. Draft receiving never posts stock. Raw-material inventory remains separate and is not sold as finished stock. Existing local changes in `FactoryStockController` that deduplicate balance keys and report received/sold/remaining totals were preserved.
+
+Only **warehouse-held finished stock** exists in this repository. There are no factory-to-shop transfer balances, consignee balances, factory returns or factory adjustments. Generic POS product corrections are a different ledger and do not implement those factory flows. This change does not fabricate those modules or claim transferred/consigned stock is supported. Attempts to configure `SHOP` or `CONSIGNEE` mappings are rejected without touching warehouse stock.
+
+## Explicit product mapping and location
+
+Mapping uses the authenticated shop, POS `productId` and a confirmed `receivingId`. Product names, barcodes and equality between unrelated IDs are never used to identify inventory. The receiving row provides the immutable source version, batch, warehouse and location. Its stock key is `(shop, costing item, source version, warehouse, location, normalized batch)`.
+
+```http
+POST /api/factory/stock/mappings/501
+Authorization: Bearer <existing validated access token>
+Content-Type: application/json
+```
+
+```json
+{"receivingId":82,"stockUnitsPerSale":2,"posUnit":"box of two packs","inventoryScope":"WAREHOUSE"}
+```
+
+```json
+{"productId":501,"receivingId":82,"stockUnitsPerSale":2,"posUnit":"box of two packs","inventoryScope":"WAREHOUSE"}
+```
+
+Mapping requires a Factory owner USER with ADMIN authority, a same-shop non-archived POS product, confirmed receiving and active warehouse/location. `inventoryScope` may be omitted for compatibility and defaults to WAREHOUSE. A positive exact conversion with up to 12 decimal places is required. Mappings remain immutable, as established by V40; a duplicate/conflicting insert returns 409. GET mappings reconciles an uncertain mapping response.
+
+The stock unit is the receiving's finished sale package, for example one **500 g pack**, rather than grams of raw material. Three boxes at conversion 2 consume six finished packs. Finished stock counts must remain whole numbers. A rate of 0.5 permits two POS units to consume one finished unit; selling one POS unit at that rate is rejected, never rounded.
+
+`GET /api/factory/stock/mappings?page=0&size=50` returns explicit identities and server-derived POS availability:
+
+```json
+{
+  "content":[{
+    "shop_id":10,"product_id":501,"receiving_id":82,
+    "stock_units_per_sale":2,"conversion":"2","pos_unit":"box of two packs",
+    "inventory_scope":"WAREHOUSE","product_name":"Retail Box","barcode":"POS-501",
+    "warehouse_id":1,"location_id":4,"normalized_batch":"BATCH-A","sale_unit":"500 g",
+    "stock_quantity":"12","sale_enabled":true,"available_pos_quantity":"6","pos_quantity_step":"1"
+  }],
+  "page":0,"size":50,"totalElements":1
+}
+```
+
+Use `product_id` to associate the mapping with a POS product. Use `available_pos_quantity` and `pos_quantity_step` for the Factory cart display, rather than the product's independent quantity. A fractional conversion of 0.5 reports step 2. Availability is an advisory current snapshot, not a reservation; checkout checks stock again. Existing POS DTO integer quantity limits still apply.
+
+One POS product remains bound to one immutable receiving/batch, matching the existing model. Automatic FIFO across batches, mapping replacement/versioning, shop transfers and consignment allocation are not implemented here. Multiple products and mapped batches can be checked out atomically in one cart.
+
+## Checkout, concurrency and retries
+
+Continue using the existing checkout routes. POS example:
+
+```http
+POST /api/pos/receipts
+Authorization: Bearer <existing validated access token>
+Content-Type: application/json
+```
+
+```json
+{
+  "requestId":"factory-sale-20261022-001",
+  "staffId":"owner-7","paymentMethod":"CASH",
+  "subtotal":3000,"taxAmount":0,"discountPercent":0,"grandTotal":3000,
+  "cashGiven":3000,"changeAmount":0,
+  "items":[{"productId":"501","qty":3,"price":1000,"discountPercent":0,"taxable":false,"lineTotal":3000}]
+}
+```
+
+```json
+{"id":1201,"receiptNo":"R-...","status":"COMPLETED","grandTotal":3000,"createdAt":"2026-10-22T10:00:00Z"}
+```
+
+Receipt IDs, timestamps and number formatting are generated by the existing service. With starting stock 18 and conversion 2, this checkout leaves 12 packs and creates exactly one sale-out movement of -6. Existing shop/account resolution, feature gates, receipt pricing behavior and restaurant authorization are retained.
+
+Both POS and restaurant payment use this lock hierarchy in the same transaction:
+
+1. Existing per-shop PostgreSQL transaction advisory lock.
+2. Existing request lock/idempotency lookup.
+3. All product rows in ascending product ID order.
+4. All mapped factory balance rows ordered by item, source version, warehouse, location and batch.
+5. Server stock check, balance deduction, immutable sale movement, receipt/payment and cached response.
+
+Receipt line order is preserved. The same protocol works across API instances. A later failing line or failed receipt write rolls back earlier stock changes, movements, shared event revisions and idempotency records. A confirmed warehouse/location must be active at sale time, and stock cannot become negative under competing checkouts.
+
+The existing `StockService.sell` returns after factory posting, so the generic product quantity/sold counters and generic SALE movement are not deducted a second time. Product ADD_STOCK/STOCK_CORRECTION is now rejected for mapped factory products rather than creating a misleading second quantity ledger. Cart/open-order entry does not call the sale posting path and does not reserve or deduct stock.
+
+Keep **one requestId and identical body** for a single logical checkout, including double clicks, timeouts and concurrent retries. The existing stock request service returns the same saved receipt/payment. A reused ID with another payload/channel returns 409. A different ID represents another sale; the server cannot distinguish that from a deliberate purchase. The frontend must not generate a fresh ID on every retry. Factory sale movement references remain `POS:<requestId>:<line>` or `RESTAURANT:<requestId>:<line>`.
+
+## Stock and history APIs
+
+All routes require the existing authenticated AccountPrincipal and Factory shop. No client shop ID selects tenancy. Default page size is 50, with page >=0 and size 1–100.
+
+```http
+GET /api/factory/stock/balances?warehouseId=1&locationId=4&batch=BATCH-A&search=POS-501&page=0&size=50
+GET /api/factory/stock/history?warehouseId=1&locationId=4&batch=BATCH-A&search=Retail&type=SALE_OUT&page=0&size=50
+GET /api/factory/stock/capabilities
+```
+
+Search checks source product name/barcode and explicitly mapped POS product name/barcode. Batch matching is normalized. Current balances are read from the authoritative balance table; history totals are not deducted again. Existing `received_quantity`, `sold_quantity` and `remaining_quantity` decimal-integer strings are retained.
+
+Abbreviated balance response:
+
+```json
+{
+  "content":[{
+    "shop_id":10,"item_id":21,"source_version":3,"warehouse_id":1,"location_id":4,
+    "batch":"BATCH-A","normalized_batch":"BATCH-A","quantity":12,
+    "barcode":"FC-12-21","product_name":"Red Onion Pack","sale_unit":"500 g",
+    "inventory_scope":"WAREHOUSE","received_quantity":"18","sold_quantity":"6","remaining_quantity":"12"
+  }],
+  "page":0,"size":50,"totalElements":1
+}
+```
+
+Abbreviated sale history response:
+
+```json
+{
+  "content":[{
+    "shop_id":10,"receiving_id":82,"quantity_delta":-6,"type":"SALE_OUT",
+    "movement_id":"sale-42","product_id":501,"reference":"POS:factory-sale-20261022-001:0",
+    "warehouse_id":1,"location_id":4,"normalized_batch":"BATCH-A",
+    "barcode":"FC-12-21","product_name":"Red Onion Pack","sale_unit":"500 g",
+    "inventory_scope":"WAREHOUSE","created_at":"2026-10-22T10:00:00Z"
+  }],
+  "page":0,"size":50,"totalElements":1
+}
+```
+
+History contains actual STOCK_IN and SALE_OUT records. It accepts the documented type vocabulary STOCK_IN, SALE_OUT, TRANSFER, RETURN and ADJUSTMENT; the absent flows have no records, so their filters currently return empty pages. Capabilities makes that limitation explicit:
+
+```json
+{
+  "inventoryScopes":["WAREHOUSE"],
+  "movementTypes":["STOCK_IN","SALE_OUT"],
+  "unavailableFlows":["SHOP_TRANSFER","CONSIGNMENT","FACTORY_RETURN","FACTORY_ADJUSTMENT"]
+}
+```
+
+An end-to-end “sale after transfer” test cannot truthfully be implemented without a transfer/shop/consignee ledger. Tests instead verify that those scopes cannot be configured and never cause warehouse fallback or stock deduction. Future modules must post a real transfer once and deduct their own destination balances.
+
+## Authenticated SSE and frontend integration
+
+```http
+GET /api/factory/stock/events
+Authorization: Bearer <existing validated access token>
+Accept: text/event-stream
+```
+
+```text
+id: 12
+event: refresh
+retry: 1000
+data: {"fullRefresh":true}
+
+id: 13
+event: stock-change
+data: {"refetch":true}
+```
+
+Events carry invalidations, not quantities. On refresh/stock-change, refetch balances, mappings/availability and relevant history. Do not subtract stock in the browser based on an event. Every connection and reconnection requests a full refresh, so a missing, stale or ahead-of-server Last-Event-ID cannot leave the UI stale. This is refresh-based recovery rather than exact movement replay.
+
+The shared PostgreSQL revision counter is updated inside the inventory transaction. A different connection/API instance sees it only after commit. It avoids the commit-order gap possible when polling sequence IDs alone. The original durable `factory_stock_events` log is also retained and continues receiving records. No in-memory event bus is relied on.
+
+Streams last approximately 25 seconds and send heartbeat comments. Each polling iteration rechecks persistent session ID, account type, account ID, shop, expiry and revocation. Reconnects pass through existing JWT/session authentication. SSE completion now retains the validated principal using a request-attribute SecurityContext repository; it does not create an HTTP session or weaken authentication. The real SecurityConfig/JwtAuthFilter async completion path is tested.
+
+The inspected frontend already has a streaming NextAuth proxy at `app/api/factory/stock/[[...path]]/route.ts`. It forwards the server-side access token in an Authorization header and streams the body without buffering. Its existing balance/history decoders support the preserved fields. Frontend work needed for the new read routes:
+
+- Add `mappings` and `capabilities` to the proxy's GET allowlist.
+- Add `type` to the history query allowlist.
+- Use explicit mapping identities and server-derived POS availability/step for mapped factory products, rather than unrelated product quantity.
+- Retain a checkout requestId until the write result is reconciled, then create a new ID for the next purchase.
+- Refetch after a mapping POST or completed checkout; coalesce repeated event-driven refreshes.
+
+The existing same-origin proxy allows native EventSource with the existing login cookie:
+
+```typescript
+const source = new EventSource('/api/factory/stock/events');
+const refresh = () => refetchBalancesMappingsAndHistory();
+source.addEventListener('refresh', refresh);
+source.addEventListener('stock-change', refresh);
+// Keep normal automatic reconnect; close on logout, unmount, or a confirmed expired session.
+// cleanup: source.close();
+```
+
+Native EventSource cannot set an Authorization header directly to Spring. Use the authenticated same-origin proxy, or fetch-based SSE with the existing bearer header. **Never put access/refresh tokens in query parameters, URLs or event data.** A query-string token alone does not authenticate. Proxy buffering must remain disabled (`X-Accel-Buffering: no`, no-transform/no-store) and proxy timeout must exceed the short server stream. Frontend files were inspected, not modified in this backend task.
+
+## V44 migration and exact changed files
+
+`V44__factory_checkout_location_and_event_revisions.sql` adds WAREHOUSE scope to existing mappings, a tenant/product validation trigger, sale-to-mapping identity constraint, conversion bounds and the shared revision table. It seeds revisions from the existing event log and replaces the event-trigger function prospectively while retaining its original log inserts. Historical constraints marked NOT VALID enforce future writes without rewriting or deleting historical rows. Existing movement immutability triggers remain in force. V1–V43, receiving balances, immutable movements, receipt history and POS product quantities are not reset or repriced.
+
+Production files:
+
+- `src/main/java/com/binhlaig/pos/factory/stock/FactoryStockController.java` — preserve existing balance totals/deduplication, improve search/history, explicit scope, mapping availability/capabilities and authenticated event entrypoint.
+- `src/main/java/com/binhlaig/pos/factory/stock/FactoryStockService.java` — deterministic stock-key locking, warehouse scope/active-location checks and sale validation.
+- `src/main/java/com/binhlaig/pos/factory/stock/FactoryStockEvents.java` — new shared-revision SSE stream and session checks.
+- `src/main/java/com/binhlaig/pos/modules/product/StockRequestService.java` — sorted tenant-scoped product locks.
+- `src/main/java/com/binhlaig/pos/modules/product/StockService.java` — reject generic quantity edits for mapped factory stock.
+- `src/main/java/com/binhlaig/pos/receipt/service/PosReceiptService.java` — lock products and mapped batches before POS sale lines.
+- `src/main/java/com/binhlaig/pos/restaurant/payment/RestaurantPaymentService.java` — use the same lock protocol before payment sale lines.
+- `src/main/java/com/binhlaig/pos/auth/jwt/JwtAuthFilter.java` — retain validated request authentication for async completion.
+- `src/main/resources/db/migration/V44__factory_checkout_location_and_event_revisions.sql` — additive migration.
+
+New tests:
+
+- `src/test/java/com/binhlaig/pos/factory/costing/FactoryCheckoutSpringPostgresTest.java`
+- `src/test/java/com/binhlaig/pos/factory/costing/FactoryCheckoutMigrationPostgresTest.java`
+- `src/test/java/com/binhlaig/pos/factory/stock/FactoryStockEventsTest.java`
+- `src/test/java/com/binhlaig/pos/factory/stock/FactoryStockSecurityTest.java`
+
+Updated tests:
+
+- `src/test/java/com/binhlaig/pos/factory/costing/FactoryCheckoutPostgresTest.java` — correct the previously broken fixture to insert items before finalization, include product tenancy and name mapping insert columns explicitly.
+- `src/test/java/com/binhlaig/pos/factory/stock/FactoryStockControllerTest.java` — Factory account fixtures and optional history type argument.
+- `src/test/java/com/binhlaig/pos/modules/product/StockIntegrationTest.java` — optional password for its explicitly disposable test database.
+- `src/test/java/com/binhlaig/pos/factory/costing/CostingPostgresTest.java` — latest migration version assertion.
+- `src/test/java/com/binhlaig/pos/factory/costing/ReceivingMigrationPostgresTest.java` — latest migration version/count assertions.
+- `src/test/java/com/binhlaig/pos/factory/costing/RawReceivingBatchMigrationPostgresTest.java` — latest migration count assertion.
+
+Documentation: `docs/factory-inventory-checkout.md` (this file). Earlier uncommitted raw-material implementation files were retained.
+
+## Tests
+
+Verification used a separate temporary PostgreSQL 16.14 container with disposable `costing_test` and `stock_test` databases. No application database, production data or local `.env` database settings were used. Test schemas and the temporary container are removed after verification; no deployment or application database reset was performed.
+
+The new Spring integration suite calls actual Costing, Receiving, Factory stock, generic StockService, POS and restaurant payment services with real Spring transactions and factory Flyway migrations. It covers draft/no stock; confirmed receiving once; mapped quantity/location; no generic double deduction; insufficient stock; repeated/concurrent requests; rollback; reversed multi-product/multi-batch carts; other-shop access; rejection of unsupported transfer/consignee scopes; stock/history filters; immutable history; generic-adjustment rejection; and fractional conversion steps. A second connection verifies commit visibility. The migration test upgrades V43 data containing real ledger rows and proves balances, mappings and receiving/sale history are preserved. SSE tests cover authenticated async completion, session identity/expiry, initial/reconnect refresh, refetch events and rejection of anonymous/query-token authentication.
+
+Final results across the selected suites: **144 distinct tests passed, zero failures/errors/skips**, including all **18 new tests** (12 Spring checkout, 1 upgrade, 3 SSE protocol/session and 2 security-chain tests). The original five FactoryCheckoutPostgresTest cases now pass after correcting only their invalid fixture setup. All 12 existing generic StockIntegrationTest cases passed, covering both checkout channels. Compilation and `git diff --check` passed. The broad regression run passed 133 cases; subsequent focused runs verified the added conversion case, upgrade case, security regressions and final explicit batch-lock ordering.
+
+The separately run ReceivingPostgresTest executed 17 cases: 15 passed, one failed and one errored. `normalizedBatchAndExplicitDifferentBatch` expects an older error string and multiple active receipts for one costing item; `historyFiltersAreShopScopedAndPaginated` likewise creates multiple active receipts per item. The active ReceivingService rejects those duplicates. These same two failures were already reproduced in earlier work and remain unchanged. Across all distinct cases run for this task, **159 passed and those two existing failures/errors remain**; no full-suite green result is claimed.
+
+```powershell
+$env:COSTING_TEST_URL='jdbc:postgresql://localhost:55432/costing_test'
+$env:COSTING_TEST_PASSWORD='<disposable database password>'
+$env:STOCK_TEST_URL='jdbc:postgresql://localhost:55432/stock_test'
+$env:STOCK_TEST_PASSWORD='<disposable database password>'
+.\mvnw.cmd -q -DskipTests test-compile
+.\mvnw.cmd -q '-Dtest=FactoryCheckoutSpringPostgresTest,FactoryCheckoutMigrationPostgresTest,FactoryCheckoutPostgresTest,FactoryStockServiceTest,FactoryStockControllerTest,FactoryStockEventsTest,FactoryStockSecurityTest,StockIntegrationTest,StockServiceTest,StockControllerTest,PosReceiptAvailabilityTest,RestaurantOpenOrderServiceTest,ProductAvailabilityServiceTest,ProductBarcodeServiceTest,ProductBarcodeControllerTest,CostingPostgresTest,CostingCalculatorTest,CostingServiceTest,ReceivingMigrationPostgresTest,RawReceivingCostingReferencePostgresTest,RawReceivingCostingReferenceSpringPostgresTest,RawReceivingBatchPostgresTest,RawReceivingBatchSpringPostgresTest,RawReceivingBatchMigrationPostgresTest,RawMaterialPostgresTest,RawMaterialControllerTest,RawReceivingBatchControllerTest,CalendarEntrySecurityTest,BusinessTypeSecurityTest' test
+```
+
+The full repository suite was not run. No completed shop transfer/consignment/return/adjustment flows are claimed.

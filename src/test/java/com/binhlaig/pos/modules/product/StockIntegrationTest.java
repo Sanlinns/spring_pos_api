@@ -57,6 +57,7 @@ class StockIntegrationTest {
         String url = System.getenv("STOCK_TEST_URL");
         if (!url.endsWith("/stock_test")) throw new IllegalArgumentException("Use a disposable stock_test database");
         registry.add("spring.datasource.url", () -> url);
+        registry.add("spring.datasource.password", () -> System.getenv().getOrDefault("STOCK_TEST_PASSWORD", ""));
     }
 
     @Autowired ProductRepository products;

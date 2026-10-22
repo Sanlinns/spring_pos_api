@@ -33,6 +33,7 @@ public class StockService {
 
     // Call only with a product locked by findByIdAndShopIdForUpdate in the caller transaction.
     public void add(Product product, BigDecimal amount, String reference, String reason) {
+        rejectFactoryQuantityEdit(product);
         amount = quantity(amount);
         if (amount.signum() <= 0) throw bad("ADD_STOCK quantity must be positive");
         BigDecimal before = product.getProductQuantityAmount();
@@ -43,6 +44,7 @@ public class StockService {
     }
 
     public void correct(Product product, BigDecimal delta, String reference, String reason) {
+        rejectFactoryQuantityEdit(product);
         delta = quantity(delta);
         if (delta.signum() == 0 || reason == null || reason.isBlank())
             throw bad("STOCK_CORRECTION requires a nonzero signed quantity and reason");
@@ -62,6 +64,11 @@ public class StockService {
         product.setSoldQuantity(product.getSoldQuantity().add(amount));
         product.setProductQuantityAmount(before.subtract(amount));
         record(product, "SALE", before, amount.negate(), reference, null);
+    }
+
+    private void rejectFactoryQuantityEdit(Product product) {
+        if(factoryStock.mapped(product)) throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "Factory stock is maintained by its warehouse ledger; product quantity edits cannot adjust it");
     }
 
     private void record(Product product, String operation, BigDecimal before,
