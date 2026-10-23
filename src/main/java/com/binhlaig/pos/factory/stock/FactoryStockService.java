@@ -25,7 +25,7 @@ public class FactoryStockService {
         if(ids.isEmpty())return;
         var args=new java.util.ArrayList<Object>();args.add(shop);args.addAll(ids);
         String placeholders=String.join(",",java.util.Collections.nCopies(ids.size(),"?"));
-        db.queryForList("select b.item_id from factory_finished_balances b join factory_receivings r on r.shop_id=b.shop_id and r.item_id=b.item_id and r.source_version=b.source_version and r.warehouse_id=b.warehouse_id and r.location_id=b.location_id and r.normalized_batch=b.batch join factory_pos_mappings m on m.shop_id=r.shop_id and m.receiving_id=r.id where b.shop_id=? and m.product_id in ("+placeholders+") and r.status='CONFIRMED' order by b.item_id,b.source_version,b.warehouse_id,b.location_id,b.batch for update of b",args.toArray());
+        db.queryForList("select b.item_id from factory_finished_balances b join factory_finished_sources r on r.shop_id=b.shop_id and r.item_id=b.item_id and r.source_version=b.source_version and r.warehouse_id=b.warehouse_id and r.location_id=b.location_id and r.normalized_batch=b.batch join factory_pos_mappings m on m.shop_id=r.shop_id and (m.receiving_id=r.receiving_id or m.production_id=r.production_id) where b.shop_id=? and m.product_id in ("+placeholders+") and r.status='CONFIRMED' order by b.item_id,b.source_version,b.warehouse_id,b.location_id,b.batch for update of b",args.toArray());
     }
 
     public boolean sell(Product product, BigDecimal sold, String reference) {
@@ -43,11 +43,14 @@ public class FactoryStockService {
         BigDecimal quantity=sold.multiply((BigDecimal)m.get("stock_units_per_sale"));
         if(quantity.signum()<=0 || quantity.stripTrailingZeros().scale()>0 || quantity.compareTo(BigDecimal.TEN.pow(30))>=0)
             throw new IllegalArgumentException("Sale must convert to a positive whole stock quantity");
-        var rows=db.queryForList("select b.quantity from factory_finished_balances b join factory_receivings r on r.shop_id=b.shop_id and r.item_id=b.item_id and r.source_version=b.source_version and r.warehouse_id=b.warehouse_id and r.location_id=b.location_id and r.normalized_batch=b.batch join factory_warehouses w on w.shop_id=r.shop_id and w.id=r.warehouse_id join factory_locations l on l.shop_id=r.shop_id and l.warehouse_id=r.warehouse_id and l.id=r.location_id where r.shop_id=? and r.id=? and r.status='CONFIRMED' and w.active and l.active for update of b",product.getShopId(),m.get("receiving_id"));
+        boolean production=m.get("production_id")!=null;
+        String originColumn=production?"production_id":"receiving_id";
+        Object originId=m.get(originColumn);
+        var rows=db.queryForList("select b.quantity from factory_finished_balances b join factory_finished_sources r on r.shop_id=b.shop_id and r.item_id=b.item_id and r.source_version=b.source_version and r.warehouse_id=b.warehouse_id and r.location_id=b.location_id and r.normalized_batch=b.batch join factory_warehouses w on w.shop_id=r.shop_id and w.id=r.warehouse_id join factory_locations l on l.shop_id=r.shop_id and l.warehouse_id=r.warehouse_id and l.id=r.location_id where r.shop_id=? and r."+originColumn+"=? and r.status='CONFIRMED' and w.active and l.active for update of b",product.getShopId(),originId);
         if(rows.isEmpty() || ((BigDecimal)rows.getFirst().get("quantity")).compareTo(quantity)<0)
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Insufficient Factory stock");
-        db.update("update factory_finished_balances b set quantity=b.quantity-? from factory_receivings r where r.shop_id=? and r.id=? and r.shop_id=b.shop_id and r.item_id=b.item_id and r.source_version=b.source_version and r.warehouse_id=b.warehouse_id and r.location_id=b.location_id and r.normalized_batch=b.batch",quantity,product.getShopId(),m.get("receiving_id"));
-        db.update("insert into factory_sale_movements(shop_id,product_id,receiving_id,quantity,reference) values(?,?,?,?,?)",product.getShopId(),product.getId(),m.get("receiving_id"),quantity,reference);
+        db.update("update factory_finished_balances b set quantity=b.quantity-? from factory_finished_sources r where r.shop_id=? and r."+originColumn+"=? and r.shop_id=b.shop_id and r.item_id=b.item_id and r.source_version=b.source_version and r.warehouse_id=b.warehouse_id and r.location_id=b.location_id and r.normalized_batch=b.batch",quantity,product.getShopId(),originId);
+        db.update("insert into factory_sale_movements(shop_id,product_id,"+originColumn+",quantity,reference) values(?,?,?,?,?)",product.getShopId(),product.getId(),originId,quantity,reference);
         return true;
     }
 }

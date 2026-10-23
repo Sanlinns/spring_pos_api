@@ -85,7 +85,7 @@ class CostingPostgresTest {
         if(photoDir!=null)try(var paths=Files.walk(photoDir)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}
     }
     @Test void flywayMigrationNumericColumnsSnapshotsCurrencyAndVersions() {
-        assertThat(jdbc.queryForObject("select version from flyway_schema_history where success and type='SQL' order by installed_rank desc limit 1",String.class)).isEqualTo("44");
+        assertThat(jdbc.queryForObject("select version from flyway_schema_history where success and type='SQL' order by installed_rank desc limit 1",String.class)).isEqualTo("46");
         var created=service.create(auth,request(null));
         assertThat(created.version()).isZero();
         assertThat(jdbc.queryForObject("select purchase from factory_costing_items where costing_sheet_id=?",java.math.BigDecimal.class,created.id())).isEqualByComparingTo("100000");

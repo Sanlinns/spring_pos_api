@@ -16,10 +16,12 @@ public class ReceivingController {
   var result=service.create(a,key,r);return ResponseEntity.created(java.net.URI.create("/api/factory/receivings/"+result.path("id").asLong())).body(result);
  }
  @GetMapping public Page<JsonNode> history(Authentication a,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size,
-  @RequestParam(required=false) Status status,@RequestParam(required=false) LocalDate from,@RequestParam(required=false) LocalDate to,
-  @RequestParam(required=false) String receivingNumber,@RequestParam(required=false) String barcode,@RequestParam(required=false) String batch) {return service.history(a,page,size,status,from,to,receivingNumber,barcode,batch);}
+                                           @RequestParam(required=false) Status status,@RequestParam(required=false) LocalDate from,@RequestParam(required=false) LocalDate to,
+                                           @RequestParam(required=false) String receivingNumber,@RequestParam(required=false) String barcode,@RequestParam(required=false) String batch) {return service.history(a,page,size,status,from,to,receivingNumber,barcode,batch);}
  @GetMapping("/sources") public JsonNode source(Authentication a,@RequestParam String barcode) {return service.lookup(a,barcode);}
  @GetMapping("/stock-balances") public List<Map<String,Object>> balances(Authentication a) {return service.balances(a);}
+ @GetMapping("/bulk-stock-balances") public List<Map<String,Object>> bulkBalances(Authentication a) {return service.bulkBalances(a);}
+ @GetMapping("/bulk-stock-movements") public Page<Map<String,Object>> bulkMovements(Authentication a,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="50") int size) {return service.bulkMovements(a,page,size);}
  @GetMapping("/{id}/movements") public List<Map<String,Object>> movements(Authentication a,@PathVariable long id) {return service.movements(a,id);}
  @GetMapping("/{id}") public JsonNode get(Authentication a,@PathVariable long id) {return service.get(a,id);}
  @PutMapping("/{id}") public JsonNode update(Authentication a,@PathVariable long id,@Valid @RequestBody Save r) {return service.update(a,id,r);}

@@ -1,0 +1,16 @@
+{
+    "costingSheetId":  14,
+    "costingItemId":  14,
+    "sourceVersion":  1,
+    "warehouseId":  12,
+    "locationId":  12,
+    "sourceBatch":  "BULK-A",
+    "bulkPackageCount":  "1",
+    "actualOutputQuantity":  "17",
+    "actualWasteQuantity":  "1.5",
+    "varianceReason":  "Sorting loss",
+    "outputBatch":  "FG-A",
+    "productionDate":  "2026-10-23",
+    "responsibleName":  "U Hlaing",
+    "note":  ""
+}

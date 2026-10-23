@@ -6,6 +6,7 @@ import com.binhlaig.pos.auth.Role;
 import com.binhlaig.pos.auth.session.SessionStore;
 import com.binhlaig.pos.factory.receiving.*;
 import com.binhlaig.pos.factory.stock.*;
+import com.binhlaig.pos.factory.production.*;
 import com.binhlaig.pos.modules.product.*;
 import com.binhlaig.pos.receipt.dto.*;
 import com.binhlaig.pos.receipt.entity.PosReceipt;
@@ -48,7 +49,7 @@ class FactoryCheckoutSpringPostgresTest {
  @EnableAutoConfiguration(exclude=org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration.class)
  @EntityScan(basePackageClasses={Product.class,PosReceipt.class,CostingSheet.class,RestaurantOrder.class,RestaurantTable.class})
  @EnableJpaRepositories(basePackageClasses={ProductRepository.class,PosReceiptRepository.class,CostingRepository.class,RestaurantOrderRepository.class,RestaurantTableRepository.class})
- @Import({CostingService.class,CostingCalculator.class,ReceivingService.class,FactoryStockService.class,StockService.class,StockRequestService.class,PosReceiptService.class,RestaurantPaymentService.class}) static class Config {}
+ @Import({CostingService.class,CostingCalculator.class,ReceivingService.class,ProductionService.class,FactoryStockService.class,StockService.class,StockRequestService.class,PosReceiptService.class,RestaurantPaymentService.class}) static class Config {}
  static final String SCHEMA="factory_checkout_spring_"+UUID.randomUUID().toString().replace("-","");
  static final AtomicLong SHOPS=new AtomicLong(100);
  @DynamicPropertySource static void properties(DynamicPropertyRegistry r) throws Exception {
@@ -63,6 +64,7 @@ class FactoryCheckoutSpringPostgresTest {
  @AfterAll static void cleanup() throws Exception {try(var c=CostingPostgresTest.connect();var s=c.createStatement()){s.execute("drop schema "+SCHEMA+" cascade");}}
  @MockitoBean UserRepository users;@MockitoBean ShopRepository shops;@MockitoBean PhotoStorage photos;@MockitoBean PlanLimitService plans;@MockitoBean RestaurantAuthContext restaurantAuth;
  @Autowired CostingService costing;@Autowired ReceivingService receiving;@Autowired PosReceiptService pos;@Autowired RestaurantPaymentService restaurant;
+ @Autowired ProductionService production;
  @Autowired StockService genericStock;@Autowired ProductRepository products;@Autowired JdbcTemplate db;@Autowired PlatformTransactionManager transactions;
  long shop,warehouse,location,receivingId;Product product;Authentication auth;FactoryStockController controller;
  @BeforeEach void setup() {
@@ -97,6 +99,21 @@ class FactoryCheckoutSpringPostgresTest {
   return ReceiptCreateRequest.builder().requestId(id).staffId("owner").paymentMethod("CASH").items(Arrays.stream(values).map(p->ReceiptItemRequest.builder().productId(p.getId().toString()).qty(quantity).price(BigDecimal.ONE).lineTotal(BigDecimal.valueOf(quantity)).build()).toList()).build();
  }
  ReceiptResponse checkout(ReceiptCreateRequest request){return pos.createReceipt(request,AuthenticatedUserInfo.builder().shopId(shop).userId(7L).build());}
+ @Test void productionOutputCanBeCheckedOutThroughTheRealPosServiceAndRetried() {
+  var draft=costing.create(auth,new CostingDtos.Save("Production Rice",null,List.of(CostingCalculatorTest.input())));
+  var source=costing.finalizeSheet(auth,draft.id(),draft.version());
+  var bulk=receiving.create(auth,"pos-bulk-create-"+shop,new ReceivingDtos.Save(source.id(),source.items().getFirst().id(),source.version(),null,null,null,"BULK-POS",warehouse,location,LocalDate.of(2026,10,23),null,"",ReceivingDtos.StockKind.BULK,new BigDecimal("5")));
+  receiving.confirm(auth,bulk.path("id").asLong(),"pos-bulk-confirm-"+shop,new ReceivingDtos.Version(0L,ReceivingDtos.StockKind.BULK));
+  var job=production.create(auth,"pos-production-create-"+shop,new ProductionDtos.Save(source.id(),source.items().getFirst().id(),source.version(),warehouse,location,"BULK-POS",BigDecimal.ONE,new BigDecimal("17"),new BigDecimal("1.5"),"Sorting loss","FG-POS",LocalDate.of(2026,10,23),"U Hlaing","",null));
+  long id=job.path("id").asLong();production.confirm(auth,id,"pos-production-confirm-"+shop,new ProductionDtos.Version(0L));
+  new TransactionTemplate(transactions).executeWithoutResult(t->controller.map(auth,product.getId(),new FactoryStockController.Mapping(null,BigDecimal.ONE,"pack","WAREHOUSE",id)));
+  var sale=request("production-checkout",3,product);var response=checkout(sale);assertThat(checkout(sale).getId()).isEqualTo(response.getId());
+  assertThat(db.queryForObject("select quantity from factory_finished_balances where shop_id=? and item_id=?",BigDecimal.class,shop,source.items().getFirst().id())).isEqualByComparingTo("14");
+  assertThat(db.queryForObject("select quantity from factory_bulk_balances where shop_id=? and item_id=?",BigDecimal.class,shop,source.items().getFirst().id())).isEqualByComparingTo("40");
+  assertThat(count("factory_sale_movements")).isEqualTo(1);assertThat(count("pos_receipts")).isEqualTo(1);
+  assertThat(db.queryForObject("select production_id from factory_sale_movements where shop_id=?",Long.class,shop)).isEqualTo(id);
+  assertThat(db.queryForObject("select receiving_id from factory_sale_movements where shop_id=?",Long.class,shop)).isNull();
+ }
  @Test void draftNeverPostsAndConfirmedReceivingAddsStartingInventoryOnce() {
   assertThat(count("factory_finished_balances")).isZero();assertThat(count("factory_finished_movements")).isZero();
   assertThatThrownBy(()->map(product,receivingId,"2")).hasMessageContaining("confirmed Receiving");

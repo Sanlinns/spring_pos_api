@@ -13,7 +13,7 @@ class FactoryCheckoutMigrationPostgresTest {
  String snapshot(JdbcTemplate db) {
   var result=new StringBuilder();
   for(var table:List.of("factory_receivings","factory_finished_movements","factory_finished_balances","factory_sale_movements","factory_pos_mappings"))
-   result.append(db.queryForObject("select coalesce(jsonb_agg(to_jsonb(t)-'inventory_scope' order by to_jsonb(t)::text),'[]')::text from "+table+" t",String.class));
+   result.append(db.queryForObject("select coalesce(jsonb_agg(to_jsonb(t)-'inventory_scope'-'stock_kind'-'production_id' order by (to_jsonb(t)-'stock_kind'-'production_id')::text),'[]')::text from "+table+" t",String.class));
   return result.toString();
  }
  @Test void v43UpgradePreservesExistingReceiptMappingSaleAndBalanceAndSeedsSharedRevision() {
@@ -27,7 +27,7 @@ class FactoryCheckoutMigrationPostgresTest {
    db.execute("insert into factory_receivings(id,shop_id,sheet_id,item_id,source_version,snapshot,barcode,expected_quantity,actual_quantity,cost_per_unit,currency,sale_unit,batch,warehouse_id,location_id,received_date,created_by,updated_by) values(1,10,1,1,0,'{}','FC-1-1',10,10,1,'MMK','pack','A',1,1,'2026-10-22',7,7)");
    db.execute("update factory_receivings set status='CONFIRMED',confirmed_at=now(),confirmed_by=7 where id=1;insert into factory_finished_movements(shop_id,receiving_id,quantity,created_by) values(10,1,10,7);insert into factory_finished_balances values(10,1,1,0,1,1,'A','MMK','pack',10);insert into factory_pos_mappings values(10,1,1,2,'box');update factory_finished_balances set quantity=8;insert into factory_sale_movements(shop_id,product_id,receiving_id,quantity,reference) values(10,1,1,2,'POS:existing:0')");
    String before=snapshot(db);long latest=db.queryForObject("select max(id) from factory_stock_events where shop_id=10",Long.class);
-   var flyway=Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).load();assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);flyway.validate();
+   var flyway=Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).load();assertThat(flyway.migrate().migrationsExecuted).isEqualTo(3);flyway.validate();
    assertThat(snapshot(db)).isEqualTo(before);assertThat(db.queryForObject("select inventory_scope from factory_pos_mappings",String.class)).isEqualTo("WAREHOUSE");
    assertThat(db.queryForObject("select version from factory_stock_revisions where shop_id=10",Long.class)).isEqualTo(latest);
    db.execute("update factory_finished_balances set quantity=7");assertThat(db.queryForObject("select version from factory_stock_revisions where shop_id=10",Long.class)).isEqualTo(latest+1);

@@ -10,7 +10,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import java.time.Instant;
 import java.util.Map;
-@RestControllerAdvice(assignableTypes={ReceivingController.class,CostingController.class}) @Order(-20)
+@RestControllerAdvice(assignableTypes={ReceivingController.class,CostingController.class,com.binhlaig.pos.factory.production.ProductionController.class}) @Order(-20)
 public class ReceivingExceptionHandler {
  @ExceptionHandler(DataIntegrityViolationException.class)
  ResponseEntity<?> constraint(Exception e,HttpServletRequest r) {return error(HttpStatus.CONFLICT,"Referenced Costing history cannot be deleted, or receiving/location identity already exists or changed; reload and retry",r);}

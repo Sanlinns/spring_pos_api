@@ -45,6 +45,7 @@ class ReceivingPostgresTest {
  }
  @AfterAll static void cleanup() throws Exception {try(var c=connect();var s=c.createStatement()){s.execute("DROP SCHEMA "+SCHEMA+" CASCADE");}}
  @Autowired ReceivingService receiving; @Autowired CostingService costing; @Autowired JdbcTemplate db; @Autowired PlatformTransactionManager transactions;
+ @Autowired com.fasterxml.jackson.databind.ObjectMapper mapper;
  @MockitoBean UserRepository users; @MockitoBean ShopRepository shops; @MockitoBean PhotoStorage photos;
  Authentication auth=CostingServiceTest.auth(AccountPrincipal.AccountType.USER,10,"ROLE_ADMIN");
  Authentication other=CostingServiceTest.auth(AccountPrincipal.AccountType.USER,20,"ROLE_ADMIN");
@@ -207,6 +208,116 @@ class ReceivingPostgresTest {
   var receipt=create("http-constraint","a");
   mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/factory/costings/"+source.id()+"?version="+source.version()).principal(auth))
    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isConflict()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Costing history")));
+ }
+ Save bulk(String batch,String count,Long version) {
+  return new Save(source.id(),source.items().getFirst().id(),source.version(),version,null,null,batch,warehouse,location,LocalDate.of(2026,10,23),null,"",StockKind.BULK,new BigDecimal(count));
+ }
+ void bulkSource(Object... changes) {
+  var draft=costing.create(auth,new CostingDtos.Save("Bulk",null,List.of(CostingCalculatorTest.input(changes))));
+  source=costing.finalizeSheet(auth,draft.id(),draft.version());
+ }
+ @Test void bulkLookupDraftReopenUpdateAndConfirmUsePurchaseBasisOnly() {
+  bulkSource("purchase",30000,"unitName","finished pack");
+  var lookup=receiving.lookup(auth,"FC-"+source.id()+"-"+source.items().getFirst().id());
+  assertThat(lookup.path("bulk").path("quantityPerPackage").asText()).isEqualTo("10");
+  assertThat(lookup.path("bulk").path("purchaseCostPerPackage").asText()).isEqualTo("30000");
+  assertThat(lookup.has("bulkPreview")).isFalse();
+  var draft=receiving.create(auth,"bulk-create",bulk("ONION-01","5",null));long id=draft.path("id").asLong();
+  assertThat(receiving.get(auth,id)).isEqualTo(draft);
+  assertThat(draft.path("actualQuantity").decimalValue()).isEqualByComparingTo("50");
+  assertThat(draft.path("referenceValue").decimalValue()).isEqualByComparingTo("150000");
+  assertThat(draft.path("expectedQuantity").decimalValue()).isEqualByComparingTo("18");
+  assertThat(draft.path("snapshot").path("saleUnit").asText()).isEqualTo("finished pack");
+  assertThat(draft.path("saleUnit").asText()).isEqualTo("kg");
+  assertThat(count("factory_bulk_movements")).isZero();assertThat(receiving.bulkBalances(auth)).isEmpty();
+  var updated=receiving.update(auth,id,bulk("ONION-01","6",0L));
+  assertThat(updated.path("bulkPackageCount").asText()).isEqualTo("6");
+  assertThat(updated.path("snapshot")).isEqualTo(draft.path("snapshot"));
+  assertThatThrownBy(()->receiving.update(auth,id,bulk("ONION-01","7",0L))).hasMessageContaining("changed");
+  receiving.update(auth,id,bulk("ONION-01","5",1L));
+  var done=receiving.confirm(auth,id,"bulk-confirm",new Version(2L,StockKind.BULK));
+  assertThat(receiving.confirm(auth,id,"bulk-confirm",new Version(2L,StockKind.BULK))).isEqualTo(done);
+  assertThatThrownBy(()->receiving.confirm(auth,id,"bulk-confirm",new Version(3L,StockKind.BULK))).hasMessageContaining("different payload");
+  assertThat(db.queryForObject("select quantity from factory_bulk_balances",BigDecimal.class)).isEqualByComparingTo("50");
+  assertThat(count("factory_bulk_movements")).isEqualTo(1);
+  assertThat(count("factory_finished_movements")).isZero();assertThat(count("factory_finished_balances")).isZero();
+  assertThat(db.queryForObject("select version from factory_stock_revisions where shop_id=10",Long.class)).isPositive();
+  assertThatThrownBy(()->db.update("insert into factory_finished_movements(shop_id,receiving_id,quantity,created_by) values(10,?,5,7)",id)).isInstanceOf(org.springframework.dao.DataAccessException.class);
+  assertThatThrownBy(()->db.update("insert into factory_pos_mappings(shop_id,product_id,receiving_id,stock_units_per_sale,pos_unit) values(10,999,?,1,'pack')",id)).hasMessageContaining("stock kind mismatch");
+ }
+ @Test void bulkDecimalBasisAndBatchRulesCancellationAndShopIsolation() {
+  bulkSource("weightKg",new BigDecimal("1.25"),"lossKg",0,"packGrams",100,"purchase",30000,"containers",2);
+  var draft=receiving.create(auth,"bulk-decimal",bulk(" delivery-a ","5",null));long id=draft.path("id").asLong();
+  assertThat(draft.path("bulkBaseQuantity").asText()).isEqualTo("3.125");
+  assertThat(draft.path("referenceValue").decimalValue()).isEqualByComparingTo("75000");
+  assertThatThrownBy(()->receiving.create(auth,"bulk-duplicate",bulk("DELIVERY-A","1",null))).hasMessageContaining("active receipt");
+  var next=receiving.create(auth,"bulk-next-batch",bulk("delivery-b","1",null));
+  receiving.cancel(auth,next.path("id").asLong(),new Version(0L,StockKind.BULK));assertThat(receiving.bulkBalances(auth)).isEmpty();
+  assertThatThrownBy(()->receiving.confirm(auth,id,"bulk-wrong-kind",new Version(0L))).hasMessageContaining("stock kind mismatch");
+  when(users.findById(7L)).thenReturn(Optional.of(User.builder().id(7L).shopId(20L).role(Role.ADMIN).build()));
+  when(shops.findById(20L)).thenReturn(Optional.of(Shop.builder().id(20L).businessType("FACTORY").build()));
+  assertThatThrownBy(()->receiving.get(other,id)).hasMessageContaining("404");
+  assertThatThrownBy(()->receiving.confirm(other,id,"bulk-other-shop",new Version(0L,StockKind.BULK))).hasMessageContaining("404");
+  assertThatThrownBy(()->receiving.create(other,"bulk-other-source",bulk("other","1",null))).hasMessageContaining("404");
+  assertThat(receiving.bulkBalances(other)).isEmpty();
+ }
+ @Test void bulkConcurrentConfirmAndRollbackAreAtomic() throws Exception {
+  bulkSource("purchase",30000);
+  var draft=receiving.create(auth,"bulk-atomic-create",bulk("a","5",null));long id=draft.path("id").asLong();
+  long revision=db.queryForObject("select coalesce((select version from factory_stock_revisions where shop_id=10),0)",Long.class);
+  db.execute("CREATE FUNCTION bulk_test_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.status='CONFIRMED' THEN RAISE EXCEPTION 'injected failure'; END IF; RETURN NEW; END $$");
+  db.execute("CREATE TRIGGER bulk_test_failure BEFORE UPDATE ON factory_receivings FOR EACH ROW EXECUTE FUNCTION bulk_test_failure()");
+  try {assertThatThrownBy(()->receiving.confirm(auth,id,"bulk-atomic-confirm",new Version(0L,StockKind.BULK))).isInstanceOf(org.springframework.dao.DataAccessException.class);}
+  finally {db.execute("DROP TRIGGER bulk_test_failure ON factory_receivings");db.execute("DROP FUNCTION bulk_test_failure()");}
+  assertThat(count("factory_bulk_movements")).isZero();assertThat(count("factory_bulk_balances")).isZero();
+  assertThat(receiving.get(auth,id).path("status").asText()).isEqualTo("DRAFT");
+  assertThat(db.queryForObject("select coalesce((select version from factory_stock_revisions where shop_id=10),0)",Long.class)).isEqualTo(revision);
+  var pool=Executors.newFixedThreadPool(2);var gate=new CountDownLatch(1);
+  try {
+   Callable<JsonNode> task=()->{gate.await();return receiving.confirm(auth,id,"bulk-atomic-confirm",new Version(0L,StockKind.BULK));};
+   var one=pool.submit(task);var two=pool.submit(task);gate.countDown();
+   assertThat(one.get(20,TimeUnit.SECONDS)).isEqualTo(two.get(20,TimeUnit.SECONDS));
+  } finally {pool.shutdownNow();}
+  assertThat(count("factory_bulk_movements")).isEqualTo(1);
+  assertThat(db.queryForObject("select quantity from factory_bulk_balances",BigDecimal.class)).isEqualByComparingTo("50");
+ }
+ @Test void bulkDifferentConcurrentKeysCannotDoubleConfirmAndDraftIdentityCannotChange() throws Exception {
+  var draft=receiving.create(auth,"bulk-keys-create",bulk("a","5",null));long id=draft.path("id").asLong();
+  assertThatThrownBy(()->receiving.update(auth,id,request("a",new BigDecimal("18"),null,0L))).hasMessageContaining("stock kind mismatch");
+  var r=bulk("a","5",0L);
+  var changed=new Save(r.costingSheetId(),r.costingItemId()+1,r.sourceVersion(),0L,null,null,"a",warehouse,location,r.receivedDate(),null,"",StockKind.BULK,r.bulkPackageCount());
+  assertThatThrownBy(()->receiving.update(auth,id,changed)).hasMessageContaining("source cannot change");
+  var pool=Executors.newFixedThreadPool(2);var gate=new CountDownLatch(1);
+  try {
+   List<Future<Boolean>> results=new ArrayList<>();
+   for(String key:List.of("bulk-key-confirm-one","bulk-key-confirm-two")) results.add(pool.submit(()->{gate.await();try {receiving.confirm(auth,id,key,new Version(0L,StockKind.BULK));return true;}catch(org.springframework.web.server.ResponseStatusException e){assertThat(e.getStatusCode().value()).isEqualTo(409);return false;}}));
+   gate.countDown();assertThat(List.of(results.get(0).get(20,TimeUnit.SECONDS),results.get(1).get(20,TimeUnit.SECONDS))).containsExactlyInAnyOrder(true,false);
+  } finally {pool.shutdownNow();}
+  assertThat(count("factory_bulk_movements")).isEqualTo(1);
+ }
+ @Test void legacyStoredIdempotencyPayloadAndResponseStillReplay() throws Exception {
+  var draft=create("legacy-original","a");long id=draft.path("id").asLong();
+  var payload=(com.fasterxml.jackson.databind.node.ObjectNode)mapper.valueToTree(standard("a"));payload.remove(List.of("stockKind","bulkPackageCount"));
+  var oldResponse=draft.deepCopy();((com.fasterxml.jackson.databind.node.ObjectNode)oldResponse).remove("stockKind");
+  db.update("insert into factory_receiving_idempotency(shop_id,operation,key,payload,response) values(10,'CREATE','legacy-stored',?::jsonb,?::jsonb)",mapper.writeValueAsString(payload),mapper.writeValueAsString(oldResponse));
+  assertThat(receiving.create(auth,"legacy-stored",standard("a"))).isEqualTo(oldResponse);
+  var confirmed=receiving.confirm(auth,id,"legacy-confirm-new",new Version(0L));
+  assertThat(receiving.confirm(auth,id,"legacy-confirm-new",new Version(0L,StockKind.FINISHED))).isEqualTo(confirmed);
+  assertThat(count("factory_finished_movements")).isEqualTo(1);assertThat(count("factory_bulk_movements")).isZero();
+ }
+ @Test void bulkRejectsForeignWarehouseAndKeepsUnrepresentableFinishedSourceAvailable() {
+  db.update("insert into factory_warehouses(id,shop_id,name) values(900001,20,'Other warehouse')");
+  db.update("insert into factory_locations(id,shop_id,warehouse_id,name) values(900001,20,900001,'Other location')");
+  var r=bulk("a","5",null);
+  var foreign=new Save(r.costingSheetId(),r.costingItemId(),r.sourceVersion(),null,null,null,"a",900001L,900001L,r.receivedDate(),null,"",StockKind.BULK,r.bulkPackageCount());
+  assertThatThrownBy(()->receiving.create(auth,"bulk-foreign-place",foreign)).hasMessageContaining("Active warehouse");
+  assertThat(count("factory_receivings")).isZero();
+  bulkSource("containers",3);
+  var lookup=receiving.lookup(auth,"FC-"+source.id()+"-"+source.items().getFirst().id());
+  assertThat(lookup.path("expectedQuantity").decimalValue()).isEqualByComparingTo("18");
+  assertThat(lookup.has("bulk")).isFalse();assertThat(lookup.path("bulkUnavailableReason").asText()).contains("exact within 6 decimals");
+  assertThatThrownBy(()->receiving.create(auth,"bulk-inexact-basis",bulk("a","5",null))).hasMessageContaining("exact within 6 decimals");
+  create("finished-inexact","a");assertThat(count("factory_receivings")).isEqualTo(1);
  }
  @Test void ownerFactoryAndValidatedAccountRequired() {
   assertThatThrownBy(()->receiving.warehouses(null)).hasMessageContaining("401");
