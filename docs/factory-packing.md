@@ -4,7 +4,7 @@ Full standalone create/get/update/confirm/cancel/reprice request and response fi
 
 All routes below require the existing authenticated Factory owner USER/ROLE_ADMIN session. The server derives the tenant from AccountPrincipal. No request accepts a shop identity as authority. JSON requests use `Content-Type: application/json`; successful operations return HTTP 200. UUID order/customer IDs are server generated. Pagination is zero based, size 1–100 (default 50), with `content`, `page`, `size`, `totalElements`.
 
-Packing sells existing confirmed Production packages. DRAFT saves never reserve stock. CONFIRMED orders reserve packages; CANCELLED orders release them once. Physical stock, Production output, Receiving records and POS receipts are unchanged by order operations. Dispatch, SHOP_TRANSFER, CONSIGNMENT, returns and order fulfillment are unsupported. Until Dispatch exists, DRAFT and CONFIRMED orders can be cancelled; CANCELLED is terminal.
+Packing sells existing confirmed Production packages. DRAFT saves never reserve stock. CONFIRMED orders reserve packages; CANCELLED orders release them once. Physical stock, Production output, Receiving records and POS receipts are unchanged by order operations. [Dispatch](factory-dispatch.md) consumes existing reservations and physical stock, and exposes separate fulfillment progress without changing confirmed order documents. Whole-order cancellation after any confirmed Dispatch returns ORDER_ALREADY_DISPATCHED. Unshipped DRAFT/CONFIRMED orders can still be cancelled; CANCELLED is terminal. SHOP_TRANSFER, CONSIGNMENT and returns remain unsupported.
 
 ## Customers
 
@@ -177,4 +177,4 @@ Changed files:
 - `factory/costing/CostingPostgresTest.java`, `FactoryCheckoutMigrationPostgresTest.java`, `RawReceivingBatchMigrationPostgresTest.java`, `ReceivingMigrationPostgresTest.java`: advance latest migration assertions and preserve old stock snapshot assertions across the new default-zero reserved quantity column.
 - `docs/factory-packing.md`, `docs/factory-packing-examples.json`: contracts, import/retry rules, examples and verification record.
 
-Limitations: owner-only access initially; no customer create idempotency endpoint; barcode lookup pages at 100 stock keys; no replacement pricing across copied Costing items; no Dispatch, transfers, consignment, returns or order fulfillment. An order reserves from the shared established stock key; it does not allocate particular Production IDs within that key.
+Limitations: owner-only access initially; no customer create idempotency endpoint; barcode lookup pages at 100 stock keys; no replacement pricing across copied Costing items; no transfers, consignment, returns or cancel-remaining operation. Dispatch fulfillment is documented separately. An order reserves from the shared established stock key; it does not allocate particular Production IDs within that key.

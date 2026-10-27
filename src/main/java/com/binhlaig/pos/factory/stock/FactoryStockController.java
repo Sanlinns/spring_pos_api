@@ -32,7 +32,7 @@ public class FactoryStockController {
     @GetMapping("/capabilities")
     public Map<String,Object> capabilities(Authentication auth) {
         factory(auth);
-        return Map.of("inventoryScopes",List.of("WAREHOUSE"),"movementTypes",List.of("STOCK_IN","PRODUCTION_IN","SALE_OUT"),
+        return Map.of("inventoryScopes",List.of("WAREHOUSE"),"movementTypes",List.of("STOCK_IN","PRODUCTION_IN","SALE_OUT","DISPATCH_OUT"),
                 "unavailableFlows",List.of("SHOP_TRANSFER","CONSIGNMENT","FACTORY_RETURN","FACTORY_ADJUSTMENT"));
     }
 
@@ -81,7 +81,7 @@ public class FactoryStockController {
         long shop=factory(auth).shopId();
         if(page<0 || size<1 || size>100 || search.length()>200) throw new IllegalArgumentException("Invalid pagination/search");
         boolean history=request.getRequestURI().endsWith("/history");
-        if(type!=null && (!history || !Set.of("STOCK_IN","PRODUCTION_IN","SALE_OUT","TRANSFER","RETURN","ADJUSTMENT").contains(type)))
+        if(type!=null && (!history || !Set.of("STOCK_IN","PRODUCTION_IN","SALE_OUT","DISPATCH_OUT","TRANSFER","RETURN","ADJUSTMENT").contains(type)))
             throw new IllegalArgumentException("Valid movement type applies to history only");
         // One balance per stock key even when several Receivings share that key.
         String stockKey=" rr.shop_id=x.shop_id and rr.sheet_id=x.sheet_id and rr.item_id=x.item_id and rr.source_version=x.source_version and rr.warehouse_id=x.warehouse_id and rr.location_id=x.location_id and rr.normalized_batch=x.batch";
@@ -105,6 +105,7 @@ public class FactoryStockController {
                 ", (select coalesce(sum(m.quantity),0)::text from factory_finished_movements m join factory_finished_sources rr on rr.shop_id=m.shop_id and rr.receiving_id=m.receiving_id where "+stockKey+") as received_quantity"+
                 ", (select coalesce(sum(m.quantity),0)::text from factory_sale_movements m join factory_finished_sources rr on rr.shop_id=m.shop_id and (rr.receiving_id=m.receiving_id or rr.production_id=m.production_id) where "+stockKey+") as sold_quantity"+
                 ", (select coalesce(sum(m.quantity),0)::text from factory_production_outputs m join factory_finished_sources rr on rr.shop_id=m.shop_id and rr.production_id=m.production_id where "+stockKey+") as produced_quantity"+
+                ", (select coalesce(sum(m.quantity),0)::text from factory_dispatch_movements m join factory_dispatches d on d.shop_id=m.shop_id and d.id=m.dispatch_id and d.status='CONFIRMED' where m.shop_id=x.shop_id and m.item_id=x.item_id and m.source_version=x.source_version and m.warehouse_id=x.warehouse_id and m.location_id=x.location_id and m.batch=x.batch) as dispatched_quantity"+
                 ", x.quantity::text as remaining_quantity, x.reserved_quantity::text as reserved_quantity, (x.quantity-x.reserved_quantity)::text as available_quantity";
         var content=db.queryForList("select x.*,r.receiving_id,r.production_id,r.origin,r.barcode,r.snapshot->>'productName' as product_name,r.warehouse_id,r.location_id,r.normalized_batch,r.sale_unit,'WAREHOUSE' as inventory_scope"+totals+" from "+source+where+(history?" order by x.created_at desc,x.movement_id":" order by r.origin,r.id")+" limit ? offset ?",args.toArray());
         return Map.of("content",content,"page",page,"size",size,"totalElements",total);

@@ -5,6 +5,7 @@ import com.binhlaig.pos.factory.production.ProductionDtos.*;
 import com.binhlaig.pos.factory.receiving.*;
 import com.binhlaig.pos.factory.stock.*;
 import com.binhlaig.pos.factory.packing.PackingService;
+import com.binhlaig.pos.factory.dispatch.DispatchService;
 import com.binhlaig.pos.admin.*;
 import com.binhlaig.pos.auth.*;
 import com.binhlaig.pos.auth.Role;
@@ -38,7 +39,7 @@ import static org.mockito.Mockito.*;
 class ProductionPostgresTest {
  @Configuration(proxyBeanMethods=false) @EnableAutoConfiguration(exclude=org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration.class)
  @EntityScan(basePackageClasses=CostingSheet.class) @EnableJpaRepositories(basePackageClasses=CostingRepository.class)
- @Import({CostingService.class,CostingCalculator.class,ReceivingService.class,ProductionService.class,FactoryStockService.class,PackingService.class}) static class Config {}
+ @Import({CostingService.class,CostingCalculator.class,ReceivingService.class,ProductionService.class,FactoryStockService.class,PackingService.class,DispatchService.class}) static class Config {}
  static final String SCHEMA="production_"+UUID.randomUUID().toString().replace("-","");
  static Connection connect() throws SQLException{return DriverManager.getConnection(CostingPostgresTest.url(),"postgres",System.getenv().getOrDefault("COSTING_TEST_PASSWORD",""));}
  @DynamicPropertySource static void properties(DynamicPropertyRegistry r) throws Exception {
@@ -49,11 +50,12 @@ class ProductionPostgresTest {
  @AfterAll static void cleanup() throws Exception{try(var c=connect();var s=c.createStatement()){s.execute("DROP SCHEMA "+SCHEMA+" CASCADE");}}
  @Autowired ProductionService production;@Autowired ReceivingService receiving;@Autowired CostingService costing;@Autowired FactoryStockService stock;@Autowired JdbcTemplate db;@Autowired PlatformTransactionManager transactions;@Autowired ObjectMapper json;
  @Autowired PackingService packing;
+ @Autowired DispatchService dispatch;
  @MockitoBean UserRepository users;@MockitoBean ShopRepository shops;@MockitoBean PhotoStorage photos;
  Authentication auth=CostingServiceTest.auth(AccountPrincipal.AccountType.USER,10,"ROLE_ADMIN"),other=CostingServiceTest.auth(AccountPrincipal.AccountType.USER,20,"ROLE_ADMIN");
  CostingDtos.Sheet source;long warehouse,location,receivingId;
  @BeforeEach void setup(){
-  db.execute("TRUNCATE factory_orders,factory_customers,factory_order_idempotency,factory_costing_sheets,factory_warehouses,factory_receiving_idempotency,factory_production_idempotency,products CASCADE");
+  db.execute("TRUNCATE factory_dispatch_idempotency,factory_orders,factory_customers,factory_order_idempotency,factory_costing_sheets,factory_warehouses,factory_receiving_idempotency,factory_production_idempotency,products CASCADE");
   when(users.findById(7L)).thenReturn(Optional.of(User.builder().id(7L).shopId(10L).role(Role.ADMIN).build()));
   when(shops.findById(10L)).thenReturn(Optional.of(Shop.builder().id(10L).businessType("FACTORY").region(ShopRegion.MYANMAR).build()));
   warehouse=((Number)receiving.warehouse(auth,null,new ReceivingDtos.Place("Main",true)).get("id")).longValue();
@@ -264,6 +266,105 @@ class ProductionPostgresTest {
   var product=Product.builder().id(1L).shopId(10L).build();
   assertThatThrownBy(()->new TransactionTemplate(transactions).executeWithoutResult(t->{stock.lockForProducts(10,List.of(1L));stock.sell(product,new BigDecimal("3"),"POS:reserved");})).hasMessageContaining("Insufficient");
   new TransactionTemplate(transactions).executeWithoutResult(t->{stock.lockForProducts(10,List.of(1L));stock.sell(product,new BigDecimal("2"),"POS:available");});assertThat(finished()).isEqualByComparingTo("15");assertThat(reserved()).isEqualByComparingTo("15");
+ }
+ JsonNode confirmedPackingOrder(String qty){
+  var d=packing.create(auth,"dispatch-packing-"+UUID.randomUUID(),orderRequest(qty));
+  return packing.transition(auth,orderId(d),"confirm","dispatch-reserve-"+UUID.randomUUID(),version(0));
+ }
+ DispatchService.Save shipment(JsonNode order,String qty,long revision,Long version){
+  return new DispatchService.Save(orderId(order),order.path("version").asLong(),revision,LocalDate.of(2026,10,27),"Driver","09123","TRUCK-01","Handle carefully",version,null,List.of(new DispatchService.Line(order.path("lines").get(0).path("stockReference").asText(),new BigDecimal(qty))));
+ }
+ JsonNode ship(JsonNode draft,long revision){return dispatch.transition(auth,orderId(draft),"confirm","dispatch-confirm-"+draft.path("id").asText(),new DispatchService.Version(draft.path("version").asLong(),1L,revision));}
+ @Test void dispatchPartialThenFullConsumesReservationAndKeepsOrderFrozen(){
+  packed("FG-A");var order=confirmedPackingOrder("10");long before=revision();var req=shipment(order,"4",0,null);var draft=dispatch.create(auth,"dispatch-partial-create",req);
+  assertThat(finished()).isEqualByComparingTo("17");assertThat(reserved()).isEqualByComparingTo("10");assertThat(revision()).isEqualTo(before);
+  var done=ship(draft,0);assertThat(done.path("status").asText()).isEqualTo("CONFIRMED");assertThat(finished()).isEqualByComparingTo("13");assertThat(reserved()).isEqualByComparingTo("6");assertThat(revision()).isEqualTo(before+1);
+  var progress=dispatch.source(auth,orderId(order));assertThat(progress.path("fulfillmentStatus").asText()).isEqualTo("PARTIALLY_DISPATCHED");assertThat(progress.path("fulfillmentRevision").asLong()).isEqualTo(1);var line=progress.path("lines").get(0);assertThat(line.path("orderedQuantity").asText()).isEqualTo("10");assertThat(line.path("dispatchedQuantity").asText()).isEqualTo("4");assertThat(line.path("remainingToDispatchQuantity").asText()).isEqualTo("6");assertThat(line.path("outstandingReservedQuantity").asText()).isEqualTo("6");assertThat(packingProducts().getFirst().path("availableQuantity").asText()).isEqualTo("7");
+  var remaining=dispatch.create(auth,"dispatch-full-create",shipment(order,"6",1,null));ship(remaining,1);
+  assertThat(dispatch.source(auth,orderId(order)).path("fulfillmentStatus").asText()).isEqualTo("DISPATCHED");assertThat(finished()).isEqualByComparingTo("7");assertThat(reserved()).isZero();assertThat(packing.getOrder(auth,orderId(order))).isEqualTo(order);
+  assertThat(count("factory_sale_movements")).isZero();assertThat(count("factory_dispatch_movements")).isEqualTo(2);assertThat(db.queryForObject("select quantity from factory_order_reservations",BigDecimal.class)).isEqualByComparingTo("10");assertThat(db.queryForObject("select consumed_quantity from factory_order_reservations",BigDecimal.class)).isEqualByComparingTo("10");
+  var stockController=new FactoryStockController(db,mock(com.binhlaig.pos.auth.session.SessionStore.class));
+  var history=stockController.stock(auth,new org.springframework.mock.web.MockHttpServletRequest("GET","/api/factory/stock/history"),null,null,null,"",0,50,"DISPATCH_OUT");assertThat(history.get("totalElements")).isEqualTo(2L);
+ }
+ @Test void dispatchDraftEditCancellationAndIdempotencyHaveNoStockEffect(){
+  packed("FG-A");var order=confirmedPackingOrder("10");var original=shipment(order,"4",0,null);
+  var request=new DispatchService.Save(original.orderId(),original.orderVersion(),0L,original.dispatchDate(),original.responsibleName(),original.phone(),original.vehicle(),original.note(),null,UUID.randomUUID(),original.lines());
+  long before=revision();var draft=dispatch.create(auth,"dispatch-retry-create",request);assertThat(dispatch.create(auth,"dispatch-retry-create",request)).isEqualTo(draft);assertThat(dispatch.create(auth,"dispatch-import-repeat",request)).isEqualTo(draft);
+  assertThatThrownBy(()->dispatch.create(auth,"dispatch-retry-create",shipment(order,"5",0,null))).hasMessageContaining("IDEMPOTENCY_CONFLICT");
+  var changed=new DispatchService.Save(request.orderId(),1L,0L,request.dispatchDate(),"Other",null,null,null,null,request.clientDraftId(),request.lines());assertThatThrownBy(()->dispatch.create(auth,"dispatch-import-changed",changed)).hasMessageContaining("CLIENT_DRAFT_CONFLICT");
+  var edited=dispatch.update(auth,orderId(draft),shipment(order,"5",0,0L));assertThat(edited.path("version").asLong()).isEqualTo(1);
+  assertThatThrownBy(()->dispatch.update(auth,orderId(draft),shipment(order,"6",0,0L))).hasMessageContaining("STALE_VERSION");
+  var cancel=new DispatchService.Version(1L,null,null);var cancelled=dispatch.transition(auth,orderId(draft),"cancel","dispatch-draft-cancel",cancel);assertThat(dispatch.transition(auth,orderId(draft),"cancel","dispatch-draft-cancel",cancel)).isEqualTo(cancelled);
+  assertThat(reserved()).isEqualByComparingTo("10");assertThat(finished()).isEqualByComparingTo("17");assertThat(revision()).isEqualTo(before);assertThat(count("factory_dispatch_movements")).isZero();
+ }
+ @Test void dispatchCannotOverShipOrUseForeignDuplicateOrFractionalLines(){
+  packed("FG-A");var order=confirmedPackingOrder("10");
+  assertThatThrownBy(()->dispatch.create(auth,"dispatch-over-create",shipment(order,"11",0,null))).hasMessageContaining("OVER_DISPATCH");
+  assertThatThrownBy(()->dispatch.create(auth,"dispatch-fractional",shipment(order,"1.5",0,null))).hasMessageContaining("whole packages");
+  var r=shipment(order,"1",0,null);var foreign=new DispatchService.Save(r.orderId(),1L,0L,r.dispatchDate(),"Driver",null,null,null,null,null,List.of(new DispatchService.Line("999:1:1:1:FOREIGN",BigDecimal.ONE)));
+  assertThatThrownBy(()->dispatch.create(auth,"dispatch-foreign-line",foreign)).hasMessageContaining("FOREIGN_ORDER_LINE");
+  var duplicates=new DispatchService.Save(r.orderId(),1L,0L,r.dispatchDate(),"Driver",null,null,null,null,null,List.of(r.lines().getFirst(),r.lines().getFirst()));assertThatThrownBy(()->dispatch.create(auth,"dispatch-duplicates",duplicates)).hasMessageContaining("Duplicate stock key");
+  var unconfirmed=packing.create(auth,"dispatch-order-draft",orderRequest("1"));assertThatThrownBy(()->dispatch.create(auth,"dispatch-unconfirmed",shipment(unconfirmed,"1",0,null))).hasMessageContaining("ORDER_NOT_CONFIRMED");
+ }
+ @Test void dispatchCompetingConfirmationsUseFulfillmentRevision() throws Exception {
+  packed("FG-A");var order=confirmedPackingOrder("10");var a=dispatch.create(auth,"dispatch-race-a",shipment(order,"7",0,null));var b=dispatch.create(auth,"dispatch-race-b",shipment(order,"7",0,null));
+  var pool=Executors.newFixedThreadPool(2);var gate=new CountDownLatch(1);
+  try{var results=new ArrayList<Future<Boolean>>();for(var d:List.of(a,b))results.add(pool.submit(()->{gate.await();try{ship(d,0);return true;}catch(DispatchService.Conflict e){assertThat(e.code).isEqualTo("STALE_FULFILLMENT_REVISION");return false;}}));gate.countDown();assertThat(List.of(results.get(0).get(20,TimeUnit.SECONDS),results.get(1).get(20,TimeUnit.SECONDS))).containsExactlyInAnyOrder(true,false);}finally{pool.shutdownNow();}
+  assertThat(finished()).isEqualByComparingTo("10");assertThat(reserved()).isEqualByComparingTo("3");assertThat(count("factory_dispatch_movements")).isEqualTo(1);
+  var loser=dispatch.get(auth,orderId(a)).path("status").asText().equals("DRAFT")?a:b;
+  assertThatThrownBy(()->dispatch.update(auth,orderId(loser),shipment(order,"7",1,0L))).hasMessageContaining("OVER_DISPATCH");
+  var refreshed=dispatch.update(auth,orderId(loser),shipment(order,"3",1,0L));ship(refreshed,1);assertThat(reserved()).isZero();
+ }
+ @Test void dispatchConfirmRetryDoesNotConsumeTwiceAndHistoryIsImmutable(){
+  packed("FG-A");var order=confirmedPackingOrder("10");var d=dispatch.create(auth,"dispatch-once",shipment(order,"4",0,null));var done=ship(d,0);long before=revision();assertThat(ship(d,0)).isEqualTo(done);assertThat(revision()).isEqualTo(before);
+  assertThatThrownBy(()->dispatch.transition(auth,orderId(d),"confirm","dispatch-confirm-"+d.path("id").asText(),new DispatchService.Version(1L,1L,0L))).hasMessageContaining("IDEMPOTENCY_CONFLICT");
+  assertThatThrownBy(()->dispatch.transition(auth,orderId(d),"cancel","dispatch-no-reversal",new DispatchService.Version(1L,null,null))).hasMessageContaining("INVALID_STATUS");assertThatThrownBy(()->dispatch.update(auth,orderId(d),shipment(order,"1",1,1L))).hasMessageContaining("INVALID_STATUS");
+  assertThatThrownBy(()->db.update("update factory_dispatch_movements set quantity=1")).hasMessageContaining("immutable");assertThatThrownBy(()->db.update("delete from factory_dispatches where id=?",orderId(d))).hasMessageContaining("cannot be deleted");assertThatThrownBy(()->db.update("update factory_dispatches set note='changed' where id=?",orderId(d))).hasMessageContaining("immutable");
+ }
+ @Test void dispatchPreventsWholeOrderCancellationAndReleaseUsesOnlyRemainder(){
+  packed("FG-A");var order=confirmedPackingOrder("10");ship(dispatch.create(auth,"dispatch-before-cancel",shipment(order,"4",0,null)),0);
+  assertThatThrownBy(()->packing.transition(auth,orderId(order),"cancel","dispatch-parent-cancel",version(1))).hasMessageContaining("ORDER_ALREADY_DISPATCHED");assertThat(reserved()).isEqualByComparingTo("6");
+  assertThatThrownBy(()->db.update("update factory_orders set status='CANCELLED',version=version+1 where id=?",orderId(order))).hasMessageContaining("ORDER_ALREADY_DISPATCHED");
+  // Direct fixture release exercises compatibility independently of the unsupported API flow.
+  db.update("update factory_order_reservations set released_at=now() where order_id=?",orderId(order));assertThat(reserved()).isZero();assertThat(finished()).isEqualByComparingTo("13");assertThat(db.queryForObject("select consumed_quantity from factory_order_reservations",BigDecimal.class)).isEqualByComparingTo("4");
+  assertThatThrownBy(()->db.update("update factory_order_reservations set released_at=now() where order_id=?",orderId(order))).hasMessageContaining("immutable");
+ }
+ @Test void dispatchUnshippedOrderCanCancelAndItsDraftCannotConfirm(){
+  packed("FG-A");var order=confirmedPackingOrder("10");var draft=dispatch.create(auth,"dispatch-unshipped",shipment(order,"4",0,null));packing.transition(auth,orderId(order),"cancel","dispatch-cancel-unshipped",version(1));assertThat(reserved()).isZero();
+  assertThatThrownBy(()->ship(draft,0)).hasMessageContaining("ORDER_NOT_CONFIRMED");dispatch.transition(auth,orderId(draft),"cancel","dispatch-cancel-abandoned",new DispatchService.Version(0L,null,null));assertThat(finished()).isEqualByComparingTo("17");
+ }
+ @Test void dispatchAllLinesRollBackIfLaterMovementFails(){
+  packed("FG-A");packed("FG-B");var req=orderRequest("5");var second=(com.fasterxml.jackson.databind.node.ObjectNode)packingProducts().get(1).deepCopy();second.put("quantity","5");((com.fasterxml.jackson.databind.node.ArrayNode)req.path("lines")).add(second);
+  var order=packing.create(auth,"dispatch-atomic-order",req);order=packing.transition(auth,orderId(order),"confirm","dispatch-atomic-reserve",version(0));
+  var r=shipment(order,"3",0,null);var save=new DispatchService.Save(r.orderId(),1L,0L,r.dispatchDate(),"Driver",null,null,null,null,null,List.of(r.lines().getFirst(),new DispatchService.Line(order.path("lines").get(1).path("stockReference").asText(),new BigDecimal("3"))));var d=dispatch.create(auth,"dispatch-atomic-draft",save);long before=revision(),events=count("factory_stock_events");
+  db.execute("create function dispatch_test_fail() returns trigger language plpgsql as $$ begin if NEW.batch='FG-B' then raise exception 'injected Dispatch failure'; end if; return NEW; end $$");db.execute("create trigger dispatch_test_fail before insert on factory_dispatch_movements for each row execute function dispatch_test_fail()");
+  try{assertThatThrownBy(()->ship(d,0)).hasMessageContaining("injected Dispatch failure");}finally{db.execute("drop trigger dispatch_test_fail on factory_dispatch_movements");db.execute("drop function dispatch_test_fail()");}
+  assertThat(finished()).isEqualByComparingTo("34");assertThat(reserved()).isEqualByComparingTo("10");assertThat(count("factory_dispatch_movements")).isZero();assertThat(revision()).isEqualTo(before);assertThat(count("factory_stock_events")).isEqualTo(events);assertThat(dispatch.source(auth,r.orderId()).path("fulfillmentRevision").asLong()).isZero();assertThat(dispatch.get(auth,orderId(d))).isEqualTo(d);ship(d,0);
+ }
+ @Test void dispatchUsesAcceptedForeignPriceAndCustomerSnapshots(){
+  when(shops.findById(10L)).thenReturn(Optional.of(Shop.builder().id(10L).businessType("FACTORY").region(ShopRegion.JAPAN).build()));seed("sellingPrice",new BigDecimal("123.456789"));packed("FG-A");var order=confirmedPackingOrder("10");
+  db.update("update factory_costing_sheets set version=version+1 where id=?",source.id());db.update("update factory_customers set name='Changed name',active=false where id=?",uuidFrom(order,"buyerId"));
+  var draft=dispatch.create(auth,"dispatch-snapshots",shipment(order,"3",0,null));var done=ship(draft,0);assertThat(done.path("currency").asText()).isEqualTo("JPY");assertThat(done.path("total").asText()).isEqualTo("370.370367");assertThat(done.path("orderSnapshot").path("customer")).isEqualTo(order.path("customer"));assertThat(done.path("lines").get(0).path("pricingVersion")).isEqualTo(order.path("lines").get(0).path("pricingVersion"));
+ }
+ @Test void dispatchReservationEventsBecomeVisibleOnlyAfterCommit(){
+  packed("FG-A");var order=confirmedPackingOrder("10");var d=dispatch.create(auth,"dispatch-observer-draft",shipment(order,"4",0,null));long before=revision();
+  var observer=new JdbcTemplate(new org.springframework.jdbc.datasource.DriverManagerDataSource(CostingPostgresTest.url()+"?currentSchema="+SCHEMA,"postgres",System.getenv().getOrDefault("COSTING_TEST_PASSWORD","")));
+  new TransactionTemplate(transactions).executeWithoutResult(t->{ship(d,0);assertThat(observer.queryForObject("select version from factory_stock_revisions where shop_id=10",Long.class)).isEqualTo(before);assertThat(observer.queryForObject("select consumed_quantity from factory_order_reservations",BigDecimal.class)).isZero();});
+  assertThat(observer.queryForObject("select version from factory_stock_revisions where shop_id=10",Long.class)).isEqualTo(before+1);assertThat(observer.queryForObject("select consumed_quantity from factory_order_reservations",BigDecimal.class)).isEqualByComparingTo("4");
+ }
+ @Test void dispatchTenantPermissionsAndFilters(){
+  packed("FG-A");var order=confirmedPackingOrder("10");var d=dispatch.create(auth,"dispatch-tenant",shipment(order,"4",0,null));
+  var filters=new DispatchService.Filters(orderId(order),uuidFrom(order,"buyerId"),"Destination",order.path("lines").get(0).path("barcode").asText(),LocalDate.of(2026,10,27),LocalDate.of(2026,10,27),"DRAFT",0,10);assertThat(((Map<?,?>)dispatch.list(auth,filters,false)).get("totalElements")).isEqualTo(1L);
+  assertThatThrownBy(()->dispatch.source(null,orderId(order))).hasMessageContaining("401");for(var denied:List.of(CostingServiceTest.auth(AccountPrincipal.AccountType.STAFF,10,"ROLE_ADMIN"),CostingServiceTest.auth(AccountPrincipal.AccountType.USER,10,"ROLE_CASHIER")))assertThatThrownBy(()->dispatch.source(denied,orderId(order))).hasMessageContaining("403");
+  when(users.findById(7L)).thenReturn(Optional.of(User.builder().id(7L).shopId(20L).role(Role.ADMIN).build()));when(shops.findById(20L)).thenReturn(Optional.of(Shop.builder().id(20L).businessType("FACTORY").build()));
+  assertThatThrownBy(()->dispatch.get(other,orderId(d))).hasMessageContaining("404");assertThatThrownBy(()->dispatch.source(other,orderId(order))).hasMessageContaining("404");assertThatThrownBy(()->dispatch.create(other,"dispatch-foreign-order",shipment(order,"1",0,null))).hasMessageContaining("404");assertThatThrownBy(()->dispatch.transition(other,orderId(d),"confirm","dispatch-cross-confirm",new DispatchService.Version(0L,1L,0L))).hasMessageContaining("404");assertThat(((Map<?,?>)dispatch.list(other,filters,false)).get("totalElements")).isEqualTo(0L);
+ }
+ @Test void dispatchAndPosConsumeDifferentPortionsOfOneBalance(){
+  var production=packed("FG-A");var order=confirmedPackingOrder("10");var d=dispatch.create(auth,"dispatch-pos-share",shipment(order,"4",0,null));
+  db.update("insert into products(id,shop_id,product_name,barcode) values(1,10,'Rice','POS-RICE')");var controller=new FactoryStockController(db,mock(com.binhlaig.pos.auth.session.SessionStore.class));new TransactionTemplate(transactions).executeWithoutResult(t->controller.map(auth,1,new FactoryStockController.Mapping(null,BigDecimal.ONE,"pack","WAREHOUSE",production.path("id").asLong())));
+  var product=Product.builder().id(1L).shopId(10L).build();ship(d,0);assertThatThrownBy(()->new TransactionTemplate(transactions).executeWithoutResult(t->{stock.lockForProducts(10,List.of(1L));stock.sell(product,new BigDecimal("8"),"POS:dispatch-protected");})).hasMessageContaining("Insufficient");
+  new TransactionTemplate(transactions).executeWithoutResult(t->{stock.lockForProducts(10,List.of(1L));stock.sell(product,new BigDecimal("7"),"POS:dispatch-coexist");});assertThat(finished()).isEqualByComparingTo("6");assertThat(reserved()).isEqualByComparingTo("6");assertThat(dispatch.source(auth,orderId(order)).path("lines").get(0).path("dispatchedQuantity").asText()).isEqualTo("4");
+  ship(dispatch.create(auth,"dispatch-pos-last",shipment(order,"6",1,null)),1);assertThat(finished()).isZero();assertThat(reserved()).isZero();assertThat(count("factory_sale_movements")).isEqualTo(1);
  }
  @Test void packingExactForeignCurrencyAndLargeQuantityRemainStrings(){
   when(shops.findById(10L)).thenReturn(Optional.of(Shop.builder().id(10L).businessType("FACTORY").region(ShopRegion.JAPAN).build()));

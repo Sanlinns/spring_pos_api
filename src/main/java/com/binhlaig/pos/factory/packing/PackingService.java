@@ -181,6 +181,7 @@ public class PackingService {
  }
  public JsonNode transition(Authentication a,UUID id,String operation,String key,JsonNode request){
   long shop=owner(a).shopId();return retry(shop,operation+":"+id,key,request,()->{
+   db.queryForList("select id from factory_orders where shop_id=? and id=? for update",shop,id);
    var old=order(shop,id);version(old,request);
    if(operation.equals("reprice")){
     draft(old);var quotes=request.path("lines");if(!quotes.isArray()||quotes.size()!=old.path("lines").size())throw new IllegalArgumentException("Reprice requires all quoted lines");
@@ -201,6 +202,7 @@ public class PackingService {
     }
    }else if(operation.equals("cancel")){
     conflict(old.path("status").asText().equals("CANCELLED"),"INVALID_STATUS",Map.of("status","CANCELLED"));
+    conflict(Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from factory_dispatch_movements where shop_id=? and order_id=?)",Boolean.class,shop,id)),"ORDER_ALREADY_DISPATCHED",Map.of("message","Whole-order cancellation after shipping is unsupported; returns/cancel-remaining require future explicit operations"));
     db.queryForList("select b.item_id from factory_finished_balances b join factory_order_reservations r on r.shop_id=b.shop_id and r.item_id=b.item_id and r.source_version=b.source_version and r.warehouse_id=b.warehouse_id and r.location_id=b.location_id and r.batch=b.batch where r.shop_id=? and r.order_id=? and r.released_at is null order by b.item_id,b.source_version,b.warehouse_id,b.location_id,b.batch for update of b",shop,id);
     db.update("update factory_order_reservations set released_at=now() where shop_id=? and order_id=? and released_at is null",shop,id);
    }else throw new IllegalArgumentException("Unsupported operation");

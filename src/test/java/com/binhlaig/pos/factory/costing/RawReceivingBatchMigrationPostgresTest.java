@@ -22,7 +22,7 @@ class RawReceivingBatchMigrationPostgresTest {
    db.execute("insert into factory_raw_lots(id,shop_id,receiving_id,material_id,warehouse_id,location_id) values(1,10,1,1,1,1);insert into factory_raw_balances values(10,1,60);insert into factory_raw_movements(shop_id,lot_id,receiving_id,quantity,created_by) values(10,1,1,60,7);update factory_raw_receivings set status='CONFIRMED',confirmed_at=now(),confirmed_by=7 where id=1");
    String projection="select jsonb_build_object('id',id,'status',status,'quantity',actual_quantity,'version',version,'cost',purchase_cost_per_unit)::text from factory_raw_receivings where id=1";
    String before=db.queryForObject(projection,String.class);
-   var latest=Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).load();assertThat(latest.migrate().migrationsExecuted).isEqualTo(6);latest.validate();
+   var latest=Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).load();assertThat(latest.migrate().migrationsExecuted).isEqualTo(7);latest.validate();
    assertThat(db.queryForObject(projection,String.class)).isEqualTo(before);
    assertThat(db.queryForObject("select quantity::text from factory_raw_balances",String.class)).isEqualTo("60");assertThat(db.queryForObject("select count(*) from factory_raw_movements",Long.class)).isEqualTo(1);
    assertThatThrownBy(()->db.execute("insert into factory_raw_receivings(id,shop_id,material_id,unit,supplier,expected_quantity,actual_quantity,purchase_cost_per_unit,currency,batch,warehouse_id,location_id,received_date,created_by,updated_by) values(2,10,1,'KG','Aung',60,null,1,'MMK','B',1,1,'2026-10-22',7,7)")).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
