@@ -315,6 +315,59 @@ class ProductionPostgresTest {
   assertThatThrownBy(()->dispatch.update(auth,orderId(loser),shipment(order,"7",1,0L))).hasMessageContaining("OVER_DISPATCH");
   var refreshed=dispatch.update(auth,orderId(loser),shipment(order,"3",1,0L));ship(refreshed,1);assertThat(reserved()).isZero();
  }
+ @Test void dispatchV49GuardConfirmsOnceAndRollsBackRejectedConfirmation(){
+  assertThat(db.queryForObject("select count(*) from flyway_schema_history where version='49' and success",Long.class)).isEqualTo(1);
+  packed("FG-A");var order=confirmedPackingOrder("10");UUID parent=orderId(order);
+  var draft=dispatch.create(auth,"dispatch-alias-first",shipment(order,"4",0,null));long stockRevision=revision();
+  var confirmed=ship(draft,0);
+  assertThat(confirmed.path("status").asText()).isEqualTo("CONFIRMED");
+  assertThat(finished()).isEqualByComparingTo("13");assertThat(reserved()).isEqualByComparingTo("6");
+  assertThat(db.queryForObject("select revision from factory_order_fulfillments where order_id=?",Long.class,parent)).isEqualTo(1);
+  assertThat(db.queryForObject("select consumed_quantity from factory_order_reservations where order_id=?",BigDecimal.class,parent)).isEqualByComparingTo("4");
+  assertThat(revision()).isEqualTo(stockRevision+1);assertThat(count("factory_dispatch_movements")).isEqualTo(1);
+  assertThat(ship(draft,0)).isEqualTo(confirmed);
+  assertThat(finished()).isEqualByComparingTo("13");assertThat(reserved()).isEqualByComparingTo("6");
+  assertThat(db.queryForObject("select revision from factory_order_fulfillments where order_id=?",Long.class,parent)).isEqualTo(1);
+  assertThat(revision()).isEqualTo(stockRevision+1);assertThat(count("factory_dispatch_movements")).isEqualTo(1);
+  assertThatThrownBy(()->dispatch.update(auth,orderId(draft),shipment(order,"2",1,1L))).hasMessageContaining("INVALID_STATUS");
+  assertThatThrownBy(()->db.update("update factory_dispatches set note='edit' where shop_id=10 and id=?",orderId(draft))).hasMessageContaining("immutable");
+  assertThatThrownBy(()->db.update("delete from factory_dispatches where shop_id=10 and id=?",orderId(draft))).hasMessageContaining("cannot be deleted");
+
+  var next=dispatch.create(auth,"dispatch-alias-next",shipment(order,"2",1,null));UUID nextId=orderId(next);
+  long beforeFailure=revision(),events=count("factory_stock_events");
+  // Exercise the real final UPDATE after consumption. A deliberately stale
+  // fulfillment revision makes the existing guard reject the confirmation.
+  // No triggers or business guards are disabled, and all fixture changes roll back.
+  var failure=catchThrowable(()->new TransactionTemplate(transactions).executeWithoutResult(t->{
+   db.queryForObject("select pg_advisory_xact_lock(?)",Object.class,10L);
+   db.queryForList("select id from factory_orders where shop_id=10 and id=? for update",parent);
+   db.queryForList("select id from factory_dispatches where shop_id=10 and id=? for update",nextId);
+   db.queryForList("select item_id from factory_finished_balances where shop_id=10 order by item_id,source_version,warehouse_id,location_id,batch for update");
+   db.update("update factory_order_fulfillments set revision=2 where shop_id=10 and order_id=?",parent);
+   db.update("""
+    insert into factory_dispatch_movements(shop_id,dispatch_id,order_id,item_id,source_version,warehouse_id,location_id,batch,production_id,quantity,created_by)
+    select l.shop_id,l.dispatch_id,l.order_id,l.item_id,l.source_version,l.warehouse_id,l.location_id,l.batch,p.id,l.quantity,7
+    from factory_dispatch_lines l join lateral (
+     select fp.id from factory_productions fp where fp.shop_id=l.shop_id and fp.item_id=l.item_id and fp.source_version=l.source_version
+     and fp.warehouse_id=l.warehouse_id and fp.location_id=l.location_id and fp.normalized_batch=l.batch and fp.status='CONFIRMED' order by fp.id limit 1
+    ) p on true where l.shop_id=10 and l.dispatch_id=?
+    """,nextId);
+   assertThat(finished()).isEqualByComparingTo("11");assertThat(reserved()).isEqualByComparingTo("4");
+   db.update("update factory_dispatches set status='CONFIRMED',confirmed_at=now(),confirmed_by=?,version=version+1,updated_by=?,updated_at=now() where shop_id=? and id=?",7L,7L,10L,nextId);
+  }));
+  assertThat(failure).isNotNull().hasMessageContaining("Stale fulfillment revision");
+  Throwable root=failure;while(root.getCause()!=null)root=root.getCause();
+  assertThat(root).isInstanceOf(SQLException.class);
+  assertThat(((SQLException)root).getSQLState()).isEqualTo("P0001");
+  assertThat(finished()).isEqualByComparingTo("13");assertThat(reserved()).isEqualByComparingTo("6");
+  assertThat(db.queryForObject("select revision from factory_order_fulfillments where order_id=?",Long.class,parent)).isEqualTo(1);
+  assertThat(db.queryForObject("select consumed_quantity from factory_order_reservations where order_id=?",BigDecimal.class,parent)).isEqualByComparingTo("4");
+  assertThat(count("factory_dispatch_movements")).isEqualTo(1);assertThat(revision()).isEqualTo(beforeFailure);assertThat(count("factory_stock_events")).isEqualTo(events);
+  assertThat(dispatch.get(auth,nextId)).isEqualTo(next);assertThat(packing.getOrder(auth,parent)).isEqualTo(order);
+  assertThat(ship(next,1).path("status").asText()).isEqualTo("CONFIRMED");
+  assertThat(finished()).isEqualByComparingTo("11");assertThat(reserved()).isEqualByComparingTo("4");
+  assertThat(db.queryForObject("select revision from factory_order_fulfillments where order_id=?",Long.class,parent)).isEqualTo(2);
+ }
  @Test void dispatchConfirmRetryDoesNotConsumeTwiceAndHistoryIsImmutable(){
   packed("FG-A");var order=confirmedPackingOrder("10");var d=dispatch.create(auth,"dispatch-once",shipment(order,"4",0,null));var done=ship(d,0);long before=revision();assertThat(ship(d,0)).isEqualTo(done);assertThat(revision()).isEqualTo(before);
   assertThatThrownBy(()->dispatch.transition(auth,orderId(d),"confirm","dispatch-confirm-"+d.path("id").asText(),new DispatchService.Version(1L,1L,0L))).hasMessageContaining("IDEMPOTENCY_CONFLICT");

@@ -1,5 +1,7 @@
 # Factory Dispatch API
 
+Dispatch confirmation alias repair: [V49 guard fix and verification](factory-dispatch-guard-fix.md). V49 changes only a conflicting SQL alias inside the guard; the API contract below is unchanged.
+
 Dispatch ships an existing CONFIRMED Packing order. It consumes that order's existing reservation against the shared finished balance. It does not create another Production, Receiving, POS mapping, receipt, payment, or inventory system.
 
 All routes require the existing Factory owner USER/ROLE_ADMIN authentication. AccountPrincipal supplies shop/account; request shopId is never authoritative. All successful endpoints return HTTP 200 and JSON. Unknown or foreign-tenant order/Dispatch IDs return 404. Missing/invalid sessions return 401; non-owner/staff/non-Factory access returns 403.

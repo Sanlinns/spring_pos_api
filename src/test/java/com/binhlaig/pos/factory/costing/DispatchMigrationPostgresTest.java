@@ -43,7 +43,7 @@ class DispatchMigrationPostgresTest {
             String before=snapshot(db);
             var checksums=db.queryForList("select version,checksum from flyway_schema_history where version is not null order by installed_rank");
             long revision=db.queryForObject("select version from factory_stock_revisions where shop_id=10",Long.class);
-            var flyway=Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).load();
+            var flyway=Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).target("48").load();
             assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);flyway.validate();
             assertThat(snapshot(db)).isEqualTo(before);
             assertThat(db.queryForList("select version,checksum from flyway_schema_history where version<>'48' and version is not null order by installed_rank")).isEqualTo(checksums);
@@ -54,6 +54,26 @@ class DispatchMigrationPostgresTest {
             assertThat(db.queryForObject("select reserved_quantity from factory_finished_balances",java.math.BigDecimal.class)).isZero();
             assertThat(db.queryForObject("select quantity from factory_finished_balances",java.math.BigDecimal.class)).isEqualByComparingTo("10");
             assertThatThrownBy(()->db.execute("update factory_order_reservations set consumed_quantity=1 where quantity=3")).hasMessageContaining("immutable");
+            assertThat(flyway.migrate().migrationsExecuted).isZero();
+        } finally { db.execute("drop schema "+schema+" cascade"); }
+    }
+    @Test void v48UpgradeReplacesOnlyTheAmbiguousGuardAliasAndPreservesChecksums() {
+        String schema="dispatch_alias_"+UUID.randomUUID().toString().replace("-","");
+        var ds=new DriverManagerDataSource(CostingPostgresTest.url()+"?currentSchema="+schema,"postgres",System.getenv().getOrDefault("COSTING_TEST_PASSWORD",""));
+        var db=new JdbcTemplate(ds);db.execute("create schema "+schema);
+        try {
+            db.execute("create table shops(id bigint primary key);create table users(id bigint primary key);create table products(id bigint primary key)");
+            Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).baselineOnMigrate(true).baselineVersion("35").target("48").load().migrate();
+            var checksums=db.queryForList("select version,checksum from flyway_schema_history where version is not null order by installed_rank");
+            String before=db.queryForObject("select pg_get_functiondef('factory_dispatch_guard()'::regprocedure)",String.class).replace("\r\n","\n");
+            String oldQuery="SELECT 1 FROM factory_orders o WHERE o.shop_id=NEW.shop_id AND o.id=NEW.order_id AND o.status='CONFIRMED' AND o.version=NEW.order_version";
+            String newQuery="SELECT 1 FROM factory_orders fo WHERE fo.shop_id=NEW.shop_id AND fo.id=NEW.order_id AND fo.status='CONFIRMED' AND fo.version=NEW.order_version";
+            assertThat(before).contains(oldQuery);
+            var flyway=Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).load();
+            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);flyway.validate();
+            String after=db.queryForObject("select pg_get_functiondef('factory_dispatch_guard()'::regprocedure)",String.class).replace("\r\n","\n");
+            assertThat(after).isEqualTo(before.replace(oldQuery,newQuery));
+            assertThat(db.queryForList("select version,checksum from flyway_schema_history where version<>'49' and version is not null order by installed_rank")).isEqualTo(checksums);
             assertThat(flyway.migrate().migrationsExecuted).isZero();
         } finally { db.execute("drop schema "+schema+" cascade"); }
     }
