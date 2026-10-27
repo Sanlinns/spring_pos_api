@@ -4,6 +4,7 @@ import com.binhlaig.pos.factory.production.*;
 import com.binhlaig.pos.factory.production.ProductionDtos.*;
 import com.binhlaig.pos.factory.receiving.*;
 import com.binhlaig.pos.factory.stock.*;
+import com.binhlaig.pos.factory.packing.PackingService;
 import com.binhlaig.pos.admin.*;
 import com.binhlaig.pos.auth.*;
 import com.binhlaig.pos.auth.Role;
@@ -37,7 +38,7 @@ import static org.mockito.Mockito.*;
 class ProductionPostgresTest {
  @Configuration(proxyBeanMethods=false) @EnableAutoConfiguration(exclude=org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration.class)
  @EntityScan(basePackageClasses=CostingSheet.class) @EnableJpaRepositories(basePackageClasses=CostingRepository.class)
- @Import({CostingService.class,CostingCalculator.class,ReceivingService.class,ProductionService.class,FactoryStockService.class}) static class Config {}
+ @Import({CostingService.class,CostingCalculator.class,ReceivingService.class,ProductionService.class,FactoryStockService.class,PackingService.class}) static class Config {}
  static final String SCHEMA="production_"+UUID.randomUUID().toString().replace("-","");
  static Connection connect() throws SQLException{return DriverManager.getConnection(CostingPostgresTest.url(),"postgres",System.getenv().getOrDefault("COSTING_TEST_PASSWORD",""));}
  @DynamicPropertySource static void properties(DynamicPropertyRegistry r) throws Exception {
@@ -47,11 +48,12 @@ class ProductionPostgresTest {
  }
  @AfterAll static void cleanup() throws Exception{try(var c=connect();var s=c.createStatement()){s.execute("DROP SCHEMA "+SCHEMA+" CASCADE");}}
  @Autowired ProductionService production;@Autowired ReceivingService receiving;@Autowired CostingService costing;@Autowired FactoryStockService stock;@Autowired JdbcTemplate db;@Autowired PlatformTransactionManager transactions;@Autowired ObjectMapper json;
+ @Autowired PackingService packing;
  @MockitoBean UserRepository users;@MockitoBean ShopRepository shops;@MockitoBean PhotoStorage photos;
  Authentication auth=CostingServiceTest.auth(AccountPrincipal.AccountType.USER,10,"ROLE_ADMIN"),other=CostingServiceTest.auth(AccountPrincipal.AccountType.USER,20,"ROLE_ADMIN");
  CostingDtos.Sheet source;long warehouse,location,receivingId;
  @BeforeEach void setup(){
-  db.execute("TRUNCATE factory_costing_sheets,factory_warehouses,factory_receiving_idempotency,factory_production_idempotency,products CASCADE");
+  db.execute("TRUNCATE factory_orders,factory_customers,factory_order_idempotency,factory_costing_sheets,factory_warehouses,factory_receiving_idempotency,factory_production_idempotency,products CASCADE");
   when(users.findById(7L)).thenReturn(Optional.of(User.builder().id(7L).shopId(10L).role(Role.ADMIN).build()));
   when(shops.findById(10L)).thenReturn(Optional.of(Shop.builder().id(10L).businessType("FACTORY").region(ShopRegion.MYANMAR).build()));
   warehouse=((Number)receiving.warehouse(auth,null,new ReceivingDtos.Place("Main",true)).get("id")).longValue();
@@ -174,5 +176,110 @@ class ProductionPostgresTest {
   req=new org.springframework.mock.web.MockHttpServletRequest("GET","/api/factory/stock/history");var history=(List<Map<String,Object>>)controller.stock(auth,req,null,null,null,"",0,50,null).get("content");assertThat(history).extracting(x->x.get("type")).containsExactlyInAnyOrder("PRODUCTION_IN","SALE_OUT");
   assertThat(((List<?>)controller.mappings(auth,0,50).get("content"))).hasSize(1);
   assertThatThrownBy(()->db.update("update factory_productions set actual_output_quantity=18 where id=?",id)).hasMessageContaining("immutable");
+ }
+
+ // Packing exercises real confirmed Production, Flyway, Spring transactions and PostgreSQL locks.
+ JsonNode packed(String batch){
+  var d=production.create(auth,"packing-production-"+UUID.randomUUID(),request("1","17","1.5","loss",null,batch));
+  return production.confirm(auth,d.path("id").asLong(),"packing-production-confirm-"+d.path("id").asLong(),new Version(0L));
+ }
+ com.fasterxml.jackson.databind.node.ObjectNode version(long value){return json.createObjectNode().put("version",value);}
+ JsonNode customer(String code){return packing.saveCustomer(auth,null,new PackingService.Customer("SHOP",code,"Destination","09123","Yangon",true,null));}
+ List<JsonNode> packingProducts(){return (List<JsonNode>)((Map<?,?>)packing.products(auth,"",null,null,null,null,0,100)).get("content");}
+ com.fasterxml.jackson.databind.node.ObjectNode orderRequest(String quantity){
+  var c=customer(null);var r=json.createObjectNode();r.put("buyerId",c.path("id").asText());r.put("deliveryDate","2026-11-01");r.put("phone","09123");r.put("address","Yangon");r.put("note","Delivery");
+  var line=packingProducts().getFirst().deepCopy();((com.fasterxml.jackson.databind.node.ObjectNode)line).put("quantity",quantity);r.putArray("lines").add(line);return r;
+ }
+ UUID orderId(JsonNode n){return UUID.fromString(n.path("id").asText());}
+ BigDecimal reserved(){return db.queryForObject("select coalesce(sum(reserved_quantity),0) from factory_finished_balances",BigDecimal.class);}
+ @Test void packingCustomerNormalizationDuplicatesCodesAndIsolation(){
+  var c=customer(" shop-123 ");assertThat(c.path("code").asText()).isEqualTo("SHOP-123");
+  assertThatThrownBy(()->customer("SHOP-123")).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+  var generated=customer(null);assertThat(generated.path("code").asText()).matches("CU-[A-F0-9]{32}");assertThat(customer(null).path("code")).isNotEqualTo(generated.path("code"));
+  assertThatThrownBy(()->customer("FC-1-1")).isInstanceOf(IllegalArgumentException.class);
+  assertThat(((Map<?,?>)packing.customers(auth,"09123",true,0,20)).get("totalElements")).isEqualTo(3L);
+  var updated=packing.saveCustomer(auth,orderId(c),new PackingService.Customer("CUSTOMER","shop-123","Renamed","09","Mandalay",false,0L));assertThat(updated.path("version").asLong()).isEqualTo(1);
+  assertThatThrownBy(()->packing.saveCustomer(auth,orderId(c),new PackingService.Customer("SHOP","SHOP-123","Old",null,null,true,0L))).hasMessageContaining("STALE_VERSION");
+  when(users.findById(7L)).thenReturn(Optional.of(User.builder().id(7L).shopId(20L).role(Role.ADMIN).build()));when(shops.findById(20L)).thenReturn(Optional.of(Shop.builder().id(20L).businessType("FACTORY").build()));
+  assertThatThrownBy(()->packing.getCustomer(other,orderId(c))).hasMessageContaining("404");assertThat(((Map<?,?>)packing.lookup(other,"SHOP-123")).get("results")).isEqualTo(List.of());
+  var sameCode=packing.saveCustomer(other,null,new PackingService.Customer("SHOP","SHOP-123","Other",null,null,true,null));assertThat(sameCode.path("id")).isNotEqualTo(c.path("id"));
+ }
+ @Test void packingProductsDeduplicateStockAndLookupMultipleBatches(){
+  packed("FG-A");packed("FG-A");packed("FG-B");
+  production.create(auth,"packing-unconfirmed",request("1","17","1.5","loss",null,"DRAFT"));
+  assertThat(packingProducts()).hasSize(2);var first=packingProducts().getFirst();assertThat(first.path("onHandQuantity").asText()).isEqualTo("34");assertThat(first.path("productionIds")).hasSize(2);
+  var lookup=(Map<?,?>)packing.lookup(auth,first.path("barcode").asText());var results=(List<Map<String,Object>>)lookup.get("results");assertThat(results).hasSize(1);assertThat(results.getFirst().get("type")).isEqualTo("PRODUCT");assertThat((List<?>)((Map<?,?>)results.getFirst().get("products")).get("content")).hasSize(2);
+  var c=customer("CU-SCAN");assertThat(((List<?>)((Map<?,?>)packing.lookup(auth," cu-scan ")).get("results"))).hasSize(1);
+  assertThat(((Map<?,?>)packing.products(auth,"",null,warehouse,location,"fg-b",0,20)).get("totalElements")).isEqualTo(1L);
+ }
+ @Test void packingDraftTotalsAreExactAuthoritativeAndStockFree(){
+  packed("FG-A");var request=orderRequest("3");long before=revision();
+  var line=(com.fasterxml.jackson.databind.node.ObjectNode)request.path("lines").get(0);line.put("productName","Forged");line.put("availableQuantity","9999");line.putArray("productionIds").add(9999);
+  var price=new BigDecimal(line.path("unitPrice").asText());var draft=packing.create(auth,"packing-create-exact",request);
+  assertThat(draft.path("total").asText()).isEqualTo(price.multiply(new BigDecimal("3")).toPlainString());assertThat(draft.path("lines").get(0).path("productName").asText()).isNotEqualTo("Forged");assertThat(draft.path("lines").get(0).path("productionIds").get(0).asLong()).isNotEqualTo(9999);
+  assertThat(reserved()).isZero();assertThat(finished()).isEqualByComparingTo("17");assertThat(revision()).isEqualTo(before);
+  request.put("version",0);line.put("quantity","4");line.put("unitPrice","0.01");var edit=packing.update(auth,orderId(draft),request);assertThat(edit.path("lines").get(0).path("unitPrice").asText()).isEqualTo(price.toPlainString());assertThat(reserved()).isZero();
+  assertThatThrownBy(()->packing.update(auth,orderId(draft),request)).hasMessageContaining("STALE_VERSION");
+  assertThatThrownBy(()->packing.create(auth,"packing-price-forged",request)).hasMessageContaining("PRICE_CHANGED");
+ }
+ @Test void packingConfirmCancelRetriesAndRevisions(){
+  packed("FG-A");var request=orderRequest("10");request.put("clientDraftId",UUID.randomUUID().toString());var draft=packing.create(auth,"packing-order-create",request);var id=orderId(draft);long before=revision();
+  assertThat(packing.create(auth,"packing-order-create",request)).isEqualTo(draft);assertThat(packing.create(auth,"packing-import-again",request)).isEqualTo(draft);
+  var changed=request.deepCopy().put("note","changed");assertThatThrownBy(()->packing.create(auth,"packing-order-create",changed)).hasMessageContaining("IDEMPOTENCY_CONFLICT");assertThatThrownBy(()->packing.create(auth,"packing-import-changed",changed)).hasMessageContaining("CLIENT_DRAFT_CONFLICT");
+  var confirmed=packing.transition(auth,id,"confirm","packing-order-confirm",version(0));assertThat(confirmed.path("status").asText()).isEqualTo("CONFIRMED");assertThat(reserved()).isEqualByComparingTo("10");assertThat(finished()).isEqualByComparingTo("17");assertThat(revision()).isEqualTo(before+1);assertThat(packingProducts().getFirst().path("availableQuantity").asText()).isEqualTo("7");
+  assertThat(packing.transition(auth,id,"confirm","packing-order-confirm",version(0))).isEqualTo(confirmed);assertThat(revision()).isEqualTo(before+1);
+  assertThatThrownBy(()->packing.transition(auth,id,"confirm","packing-order-confirm",version(1))).hasMessageContaining("IDEMPOTENCY_CONFLICT");assertThatThrownBy(()->packing.transition(auth,id,"cancel","packing-stale-cancel",version(0))).hasMessageContaining("STALE_VERSION");
+  assertThatThrownBy(()->packing.update(auth,id,request.put("version",1))).hasMessageContaining("INVALID_STATUS");
+  var cancelled=packing.transition(auth,id,"cancel","packing-order-cancel",version(1));assertThat(cancelled.path("status").asText()).isEqualTo("CANCELLED");assertThat(reserved()).isZero();assertThat(revision()).isEqualTo(before+2);assertThat(packing.transition(auth,id,"cancel","packing-order-cancel",version(1))).isEqualTo(cancelled);assertThat(revision()).isEqualTo(before+2);
+  assertThat(count("factory_sale_movements")).isZero();assertThat(count("factory_receivings")).isEqualTo(1);
+  assertThatThrownBy(()->db.update("delete from factory_customers where id=?",uuidFrom(request,"buyerId"))).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+ }
+ UUID uuidFrom(JsonNode n,String f){return UUID.fromString(n.path(f).asText());}
+ @Test void packingPricingVersionChangesRequireExplicitReprice(){
+  packed("FG-A");var request=orderRequest("2");var draft=packing.create(auth,"packing-before-price",request);var id=orderId(draft);
+  // Finalized Costing prices are immutable today; deleting an unrelated item/touch can advance its pricing version.
+  db.update("update factory_costing_sheets set version=version+1 where id=?",source.id());
+  assertThatThrownBy(()->packing.transition(auth,id,"confirm","packing-price-change",version(0))).hasMessageContaining("PRICE_CHANGED");assertThat(reserved()).isZero();
+  var reprice=version(0);reprice.putArray("lines").add(packingProducts().getFirst());var repriced=packing.transition(auth,id,"reprice","packing-reprice",reprice);
+  assertThat(repriced.path("version").asLong()).isEqualTo(1);assertThat(repriced.path("lines").get(0).path("sourceVersion")).isEqualTo(draft.path("lines").get(0).path("sourceVersion"));assertThat(repriced.path("lines").get(0).path("pricingVersion")).isNotEqualTo(draft.path("lines").get(0).path("pricingVersion"));
+  assertThat(packing.transition(auth,id,"reprice","packing-reprice",reprice)).isEqualTo(repriced);packing.transition(auth,id,"confirm","packing-confirm-repriced",version(1));
+  assertThatThrownBy(()->packing.transition(auth,id,"reprice","packing-confirmed-reprice",version(2))).hasMessageContaining("INVALID_STATUS");
+ }
+ @Test void packingConcurrentOrdersCompeteForSameStock() throws Exception {
+  packed("FG-A");var a=packing.create(auth,"packing-compete-a",orderRequest("12"));var b=packing.create(auth,"packing-compete-b",orderRequest("12"));
+  var pool=Executors.newFixedThreadPool(2);var gate=new CountDownLatch(1);
+  try{var tasks=new ArrayList<Future<Boolean>>();for(var order:List.of(a,b))tasks.add(pool.submit(()->{gate.await();try{packing.transition(auth,orderId(order),"confirm","packing-compete-confirm",version(0));return true;}catch(PackingService.Conflict e){assertThat(e.code).isEqualTo("STOCK_SHORTAGE");return false;}}));gate.countDown();assertThat(List.of(tasks.get(0).get(20,TimeUnit.SECONDS),tasks.get(1).get(20,TimeUnit.SECONDS))).containsExactlyInAnyOrder(true,false);}finally{pool.shutdownNow();}
+  assertThat(reserved()).isEqualByComparingTo("12");assertThat(finished()).isEqualByComparingTo("17");
+ }
+ @Test void packingOneLineShortageRollsBackEarlierReservationsAndEvents(){
+  packed("FG-A");packed("FG-B");var request=orderRequest("5");var second=(com.fasterxml.jackson.databind.node.ObjectNode)packingProducts().get(1).deepCopy();second.put("quantity","18");((com.fasterxml.jackson.databind.node.ArrayNode)request.path("lines")).add(second);
+  var draft=packing.create(auth,"packing-atomic-create",request);long before=revision(),events=count("factory_stock_events");
+  assertThatThrownBy(()->packing.transition(auth,orderId(draft),"confirm","packing-atomic-confirm",version(0))).hasMessageContaining("STOCK_SHORTAGE");assertThat(reserved()).isZero();assertThat(count("factory_order_reservations")).isZero();assertThat(revision()).isEqualTo(before);assertThat(count("factory_stock_events")).isEqualTo(events);assertThat(packing.getOrder(auth,orderId(draft))).isEqualTo(draft);
+ }
+ @Test void packingPosCheckoutAndConversionRespectReservations(){
+  var production=packed("FG-A");var draft=packing.create(auth,"packing-pos-order",orderRequest("15"));packing.transition(auth,orderId(draft),"confirm","packing-pos-reserve",version(0));
+  db.update("insert into products(id,shop_id,product_name,barcode) values(1,10,'Rice','POS-RICE')");var controller=new FactoryStockController(db,mock(com.binhlaig.pos.auth.session.SessionStore.class));
+  new TransactionTemplate(transactions).executeWithoutResult(t->controller.map(auth,1,new FactoryStockController.Mapping(null,BigDecimal.ONE,"pack","WAREHOUSE",production.path("id").asLong())));
+  var mapping=((List<Map<String,Object>>)controller.mappings(auth,0,10).get("content")).getFirst();assertThat(mapping.get("available_pos_quantity")).isEqualTo("2");
+  var product=Product.builder().id(1L).shopId(10L).build();
+  assertThatThrownBy(()->new TransactionTemplate(transactions).executeWithoutResult(t->{stock.lockForProducts(10,List.of(1L));stock.sell(product,new BigDecimal("3"),"POS:reserved");})).hasMessageContaining("Insufficient");
+  new TransactionTemplate(transactions).executeWithoutResult(t->{stock.lockForProducts(10,List.of(1L));stock.sell(product,new BigDecimal("2"),"POS:available");});assertThat(finished()).isEqualByComparingTo("15");assertThat(reserved()).isEqualByComparingTo("15");
+ }
+ @Test void packingExactForeignCurrencyAndLargeQuantityRemainStrings(){
+  when(shops.findById(10L)).thenReturn(Optional.of(Shop.builder().id(10L).businessType("FACTORY").region(ShopRegion.JAPAN).build()));
+  seed("sellingPrice",new BigDecimal("123.456789"));packed("JPY-FG");var request=orderRequest("9007199254740993");var draft=packing.create(auth,"packing-jpy-exact",request);
+  assertThat(draft.path("currency").asText()).isEqualTo("JPY");assertThat(draft.path("total").isTextual()).isTrue();assertThat(draft.path("total").asText()).isEqualTo(new BigDecimal("123.456789").multiply(new BigDecimal("9007199254740993")).toPlainString());assertThat(draft.path("lines").get(0).path("quantity").asText()).isEqualTo("9007199254740993");
+  var wrong=request.deepCopy();((com.fasterxml.jackson.databind.node.ObjectNode)wrong.path("lines").get(0)).put("currency","MMK");assertThatThrownBy(()->packing.create(auth,"packing-false-mmk",wrong)).hasMessageContaining("PRICE_CHANGED");
+ }
+ @Test void packingValidationInactiveDestinationsAndPermissions(){
+  packed("FG-A");var request=orderRequest("1");var line=(com.fasterxml.jackson.databind.node.ObjectNode)request.path("lines").get(0);
+  line.put("quantity","1.5");assertThatThrownBy(()->packing.create(auth,"packing-fractional",request)).hasMessageContaining("whole packages");line.put("quantity","0");assertThatThrownBy(()->packing.create(auth,"packing-zero-count",request)).hasMessageContaining("whole packages");line.put("quantity","1");
+  ((com.fasterxml.jackson.databind.node.ArrayNode)request.path("lines")).add(line.deepCopy());assertThatThrownBy(()->packing.create(auth,"packing-duplicate-key",request)).hasMessageContaining("Duplicate stock key");((com.fasterxml.jackson.databind.node.ArrayNode)request.path("lines")).remove(1);
+  var draft=packing.create(auth,"packing-inactive-draft",request);db.update("update factory_locations set active=false where id=?",location);assertThat(packingProducts().getFirst().path("orderable").asBoolean()).isFalse();assertThatThrownBy(()->packing.transition(auth,orderId(draft),"confirm","packing-inactive-place",version(0))).hasMessageContaining("PRICE_UNAVAILABLE");db.update("update factory_locations set active=true where id=?",location);
+  db.update("update factory_customers set active=false where id=?",uuidFrom(request,"buyerId"));assertThatThrownBy(()->packing.transition(auth,orderId(draft),"confirm","packing-inactive-buyer",version(0))).hasMessageContaining("404");
+  for(var denied:List.of(CostingServiceTest.auth(AccountPrincipal.AccountType.STAFF,10,"ROLE_ADMIN"),CostingServiceTest.auth(AccountPrincipal.AccountType.USER,10,"ROLE_CASHIER")))assertThatThrownBy(()->packing.products(denied,"",null,null,null,null,0,10)).hasMessageContaining("403");
+  assertThatThrownBy(()->packing.lookup(null,"FC-1-1")).hasMessageContaining("401");
+  when(users.findById(7L)).thenReturn(Optional.of(User.builder().id(7L).shopId(20L).role(Role.ADMIN).build()));when(shops.findById(20L)).thenReturn(Optional.of(Shop.builder().id(20L).businessType("FACTORY").build()));
+  assertThatThrownBy(()->packing.getOrder(other,orderId(draft))).hasMessageContaining("404");assertThatThrownBy(()->packing.transition(other,orderId(draft),"cancel","packing-tenant-cancel",version(0))).hasMessageContaining("404");assertThatThrownBy(()->packing.create(other,"packing-tenant-buyer",request)).hasMessageContaining("404");assertThat(((Map<?,?>)packing.products(other,"",null,null,null,null,0,10)).get("totalElements")).isEqualTo(0L);
  }
 }

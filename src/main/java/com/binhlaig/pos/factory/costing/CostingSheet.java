@@ -12,7 +12,7 @@ public class CostingSheet {
     @Column(nullable = false, updatable = false) Long createdByAccountId;
     @Column(nullable = false, length = 200) String title;
     @Column(nullable = false, length = 3, updatable = false) String currencyCode;
-    @Enumerated(EnumType.STRING) @Column(nullable = false) Status status = Status.DRAFT;
+    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 30) Status status = Status.DRAFT;
     int calculationVersion = CostingCalculator.VERSION;
     @Version Long version;
     Instant createdAt = Instant.now(), updatedAt = Instant.now(), finalizedAt;

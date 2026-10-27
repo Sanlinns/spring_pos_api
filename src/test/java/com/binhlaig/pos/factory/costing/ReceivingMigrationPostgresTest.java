@@ -56,12 +56,12 @@ class ReceivingMigrationPostgresTest {
     String snapshot() throws SQLException {
         StringBuilder result=new StringBuilder();
         for(String table:List.of("factory_receivings","factory_finished_movements","factory_finished_balances","factory_warehouses","factory_locations"))
-            result.append(scalar("select coalesce(jsonb_agg((to_jsonb(t)-'stock_kind') order by (to_jsonb(t)-'stock_kind')::text),'[]')::text from "+table+" t"));
+            result.append(scalar("select coalesce(jsonb_agg((to_jsonb(t)-'stock_kind'-'reserved_quantity') order by (to_jsonb(t)-'stock_kind'-'reserved_quantity')::text),'[]')::text from "+table+" t"));
         return result.toString();
     }
     void assertLatest() throws SQLException {
         assertThat(scalar("select checksum from flyway_schema_history where version='38' and success")).isEqualTo("-1055534761");
-        assertThat(scalar("select max(version::integer) from flyway_schema_history where success")).isEqualTo("46");
+        assertThat(scalar("select max(version::integer) from flyway_schema_history where success")).isEqualTo("47");
         assertThat(scalar("select count(*) from pg_indexes where schemaname=current_schema() and indexname='factory_receiving_sheet_reference'")).isEqualTo("1");
         assertThat(scalar("select pg_get_constraintdef(oid) from pg_constraint where conrelid='factory_receivings'::regclass and conname='factory_receivings_cost_per_unit_check'")).contains("<= 64");
         flyway("latest").validate();
@@ -71,14 +71,14 @@ class ReceivingMigrationPostgresTest {
         assertThat(scalar("select checksum from flyway_schema_history where version='38'")).isEqualTo("-1055534761");
         seed();String before=snapshot();
         assertThatThrownBy(()->execute(receipt(2,"0.0000000000000000000000000000000000000001"))).isInstanceOf(SQLException.class);
-        assertThat(flyway("latest").migrate().migrationsExecuted).isEqualTo(8);
+        assertThat(flyway("latest").migrate().migrationsExecuted).isEqualTo(9);
         assertLatest();assertThat(snapshot()).isEqualTo(before);
         execute(receipt(2,"0.0000000000000000000000000000000000000001"));
         assertThat(scalar("select reference_value from factory_receivings where id=2")).isEqualTo("0.0000000000000000000000000000000000000018");
         assertThat(flyway("latest").migrate().migrationsExecuted).isZero();
     }
     @Test void freshReceivingSchemaAppliesOriginalV38ThenV39AndValidates() throws Exception {
-        assertThat(flyway("latest").migrate().migrationsExecuted).isEqualTo(11);
+        assertThat(flyway("latest").migrate().migrationsExecuted).isEqualTo(12);
         assertLatest();seed();
         execute(receipt(2,"0.0000000000000000000000000000000000000001"));
         assertThat(scalar("select quantity from factory_finished_balances")).isEqualTo("18");

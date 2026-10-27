@@ -7,6 +7,8 @@ import com.binhlaig.pos.auth.session.SessionStore;
 import com.binhlaig.pos.factory.receiving.*;
 import com.binhlaig.pos.factory.stock.*;
 import com.binhlaig.pos.factory.production.*;
+import com.binhlaig.pos.factory.packing.PackingService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.binhlaig.pos.modules.product.*;
 import com.binhlaig.pos.receipt.dto.*;
 import com.binhlaig.pos.receipt.entity.PosReceipt;
@@ -49,7 +51,7 @@ class FactoryCheckoutSpringPostgresTest {
  @EnableAutoConfiguration(exclude=org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration.class)
  @EntityScan(basePackageClasses={Product.class,PosReceipt.class,CostingSheet.class,RestaurantOrder.class,RestaurantTable.class})
  @EnableJpaRepositories(basePackageClasses={ProductRepository.class,PosReceiptRepository.class,CostingRepository.class,RestaurantOrderRepository.class,RestaurantTableRepository.class})
- @Import({CostingService.class,CostingCalculator.class,ReceivingService.class,ProductionService.class,FactoryStockService.class,StockService.class,StockRequestService.class,PosReceiptService.class,RestaurantPaymentService.class}) static class Config {}
+ @Import({CostingService.class,CostingCalculator.class,ReceivingService.class,ProductionService.class,PackingService.class,FactoryStockService.class,StockService.class,StockRequestService.class,PosReceiptService.class,RestaurantPaymentService.class}) static class Config {}
  static final String SCHEMA="factory_checkout_spring_"+UUID.randomUUID().toString().replace("-","");
  static final AtomicLong SHOPS=new AtomicLong(100);
  @DynamicPropertySource static void properties(DynamicPropertyRegistry r) throws Exception {
@@ -65,6 +67,7 @@ class FactoryCheckoutSpringPostgresTest {
  @MockitoBean UserRepository users;@MockitoBean ShopRepository shops;@MockitoBean PhotoStorage photos;@MockitoBean PlanLimitService plans;@MockitoBean RestaurantAuthContext restaurantAuth;
  @Autowired CostingService costing;@Autowired ReceivingService receiving;@Autowired PosReceiptService pos;@Autowired RestaurantPaymentService restaurant;
  @Autowired ProductionService production;
+ @Autowired PackingService packing; @Autowired ObjectMapper json;
  @Autowired StockService genericStock;@Autowired ProductRepository products;@Autowired JdbcTemplate db;@Autowired PlatformTransactionManager transactions;
  long shop,warehouse,location,receivingId;Product product;Authentication auth;FactoryStockController controller;
  @BeforeEach void setup() {
@@ -192,5 +195,21 @@ class FactoryCheckoutSpringPostgresTest {
   var mapping=(Map<?,?>)((List<?>)controller.mappings(auth,0,20).get("content")).getFirst();assertThat(mapping.get("pos_quantity_step")).isEqualTo("2");assertThat(mapping.get("available_pos_quantity")).isEqualTo("36");
   assertThatThrownBy(()->checkout(request("fractional-stock-rejected",1,product))).hasMessageContaining("whole stock");assertThat(balance(receivingId)).isEqualByComparingTo("18");
   checkout(request("whole-stock-conversion",2,product));assertThat(balance(receivingId)).isEqualByComparingTo("17");
+ }
+ @Test void realPosReceiptCannotConsumePackingReservationsAndCanSellAfterRelease(){
+  var draft=costing.create(auth,new CostingDtos.Save("Packed goods",null,List.of(CostingCalculatorTest.input())));var source=costing.finalizeSheet(auth,draft.id(),draft.version());
+  var bulk=receiving.create(auth,"packing-bulk-create",new ReceivingDtos.Save(source.id(),source.items().getFirst().id(),source.version(),null,null,null,"BULK",warehouse,location,LocalDate.of(2026,10,27),null,null,ReceivingDtos.StockKind.BULK,BigDecimal.ONE));
+  receiving.confirm(auth,bulk.path("id").asLong(),"packing-bulk-confirm",new ReceivingDtos.Version(0L,ReceivingDtos.StockKind.BULK));
+  var job=production.create(auth,"packing-production-create",new ProductionDtos.Save(source.id(),source.items().getFirst().id(),source.version(),warehouse,location,"BULK",BigDecimal.ONE,new BigDecimal("17"),new BigDecimal("1.5"),"loss","FG",LocalDate.of(2026,10,27),"Operator",null,null));
+  production.confirm(auth,job.path("id").asLong(),"packing-production-confirm",new ProductionDtos.Version(0L));
+  new TransactionTemplate(transactions).executeWithoutResult(t->controller.map(auth,product.getId(),new FactoryStockController.Mapping(null,BigDecimal.ONE,"pack","WAREHOUSE",job.path("id").asLong())));
+  var buyer=packing.saveCustomer(auth,null,new PackingService.Customer("SHOP",null,"Buyer",null,null,true,null));
+  var order=json.createObjectNode().put("buyerId",buyer.path("id").asText()).put("deliveryDate","2026-11-01");var row=((List<com.fasterxml.jackson.databind.JsonNode>)((Map<?,?>)packing.products(auth,"",null,null,null,null,0,50)).get("content")).getFirst();
+  var line=(com.fasterxml.jackson.databind.node.ObjectNode)row.deepCopy();line.put("quantity","16");order.putArray("lines").add(line);
+  var saved=packing.create(auth,"packing-real-pos-order",order);UUID id=UUID.fromString(saved.path("id").asText());packing.transition(auth,id,"confirm","packing-real-pos-confirm",json.createObjectNode().put("version",0));long before=revision();
+  assertThatThrownBy(()->checkout(request("packing-pos-shortage",2,product))).hasMessageContaining("Insufficient Factory stock");assertThat(count("pos_receipts")).isZero();assertThat(count("stock_requests")).isZero();assertThat(count("factory_sale_movements")).isZero();assertThat(revision()).isEqualTo(before);
+  checkout(request("packing-pos-available",1,product));assertThat(count("pos_receipts")).isEqualTo(1);
+  packing.transition(auth,id,"cancel","packing-real-pos-cancel",json.createObjectNode().put("version",1));checkout(request("packing-pos-released",16,product));
+  assertThat(db.queryForObject("select quantity from factory_finished_balances where shop_id=?",BigDecimal.class,shop)).isZero();assertThat(count("pos_receipts")).isEqualTo(2);
  }
 }

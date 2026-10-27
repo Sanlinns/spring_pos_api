@@ -241,7 +241,7 @@ public class ReceivingService {
         else if(db.update("update factory_locations set name=?,active=? where shop_id=? and warehouse_id=? and id=?",place.name().strip(),place.active(),p.shopId(),warehouse,id)!=1) throw error(HttpStatus.NOT_FOUND,"Location not found");
         return Map.of("id",id,"warehouseId",warehouse,"name",place.name().strip(),"active",place.active());
     }
-    public List<Map<String,Object>> balances(Authentication a) { return db.queryForList("select * from factory_finished_balances where shop_id=? order by item_id,location_id,batch",owner(a).shopId()); }
+    public List<Map<String,Object>> balances(Authentication a) { return db.queryForList("select *,quantity::text as on_hand_quantity,reserved_quantity::text as reserved_quantity,(quantity-reserved_quantity)::text as available_quantity from factory_finished_balances where shop_id=? order by item_id,location_id,batch",owner(a).shopId()); }
     public List<Map<String,Object>> movements(Authentication a,long receipt) { long shop=owner(a).shopId();var r=row(shop,receipt,false);return db.queryForList(isBulk(r)?"select * from factory_bulk_movements where shop_id=? and receiving_id=?":"select * from factory_finished_movements where shop_id=? and receiving_id=?",shop,receipt); }
     private List<Map<String,Object>> bulkDetails(long shop,long receipt) {
         return db.queryForList("select package_count,base_quantity from factory_bulk_receipt_details where shop_id=? and receiving_id=?",shop,receipt);

@@ -1,0 +1,477 @@
+{
+  "create": {
+    "method": "POST",
+    "path": "/api/factory/orders",
+    "headers": {
+      "Idempotency-Key": "packing-create-001"
+    },
+    "request": {
+      "buyerId": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+      "deliveryDate": "2026-11-01",
+      "phone": "091234567",
+      "address": "Yangon",
+      "note": "Morning delivery",
+      "clientDraftId": "c08aed45-a2d2-4414-b9bb-b1d5855b28b6",
+      "lines": [
+        {
+          "costingSheetId": 12,
+          "costingItemId": 31,
+          "sourceVersion": 2,
+          "warehouseId": 4,
+          "locationId": 9,
+          "batch": "FG-A",
+          "productionIds": [
+            101,
+            102
+          ],
+          "quantity": "2",
+          "unitPrice": "8500",
+          "pricingVersion": 3,
+          "currency": "MMK"
+        }
+      ]
+    },
+    "status": 200,
+    "response": {
+      "id": "7c678e7b-e473-470e-9f27-98227a135a50",
+      "orderNumber": "FO-000000000001",
+      "status": "DRAFT",
+      "version": 0,
+      "clientDraftId": "c08aed45-a2d2-4414-b9bb-b1d5855b28b6",
+      "buyerId": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+      "customer": {
+        "id": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+        "type": "SHOP",
+        "code": "SHOP-001",
+        "name": "Downtown shop",
+        "phone": "091234567",
+        "address": "Yangon",
+        "active": true,
+        "version": 0
+      },
+      "deliveryDate": "2026-11-01",
+      "phone": "091234567",
+      "address": "Yangon",
+      "note": "Morning delivery",
+      "currency": "MMK",
+      "total": "17000",
+      "lines": [
+        {
+          "costingSheetId": 12,
+          "costingItemId": 31,
+          "sourceVersion": 2,
+          "warehouseId": 4,
+          "locationId": 9,
+          "batch": "FG-A",
+          "stockReference": "31:2:4:9:FG-A",
+          "productions": [
+            {
+              "id": 101,
+              "number": "FP-000000000101"
+            },
+            {
+              "id": 102,
+              "number": "FP-000000000102"
+            }
+          ],
+          "productionIds": [
+            101,
+            102
+          ],
+          "productName": "Rice",
+          "barcode": "FC-12-31",
+          "packageSize": 500,
+          "packageSizeUnit": "g",
+          "saleUnit": "pack",
+          "packagedPhotoUrl": null,
+          "currency": "MMK",
+          "unitPrice": "8500",
+          "pricingVersion": 3,
+          "quantity": "2",
+          "lineTotal": "17000"
+        }
+      ]
+    }
+  },
+  "get": {
+    "method": "GET",
+    "path": "/api/factory/orders/7c678e7b-e473-470e-9f27-98227a135a50",
+    "status": 200,
+    "response": {
+      "id": "7c678e7b-e473-470e-9f27-98227a135a50",
+      "orderNumber": "FO-000000000001",
+      "status": "DRAFT",
+      "version": 0,
+      "clientDraftId": "c08aed45-a2d2-4414-b9bb-b1d5855b28b6",
+      "buyerId": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+      "customer": {
+        "id": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+        "type": "SHOP",
+        "code": "SHOP-001",
+        "name": "Downtown shop",
+        "phone": "091234567",
+        "address": "Yangon",
+        "active": true,
+        "version": 0
+      },
+      "deliveryDate": "2026-11-01",
+      "phone": "091234567",
+      "address": "Yangon",
+      "note": "Morning delivery",
+      "currency": "MMK",
+      "total": "17000",
+      "lines": [
+        {
+          "costingSheetId": 12,
+          "costingItemId": 31,
+          "sourceVersion": 2,
+          "warehouseId": 4,
+          "locationId": 9,
+          "batch": "FG-A",
+          "stockReference": "31:2:4:9:FG-A",
+          "productions": [
+            {
+              "id": 101,
+              "number": "FP-000000000101"
+            },
+            {
+              "id": 102,
+              "number": "FP-000000000102"
+            }
+          ],
+          "productionIds": [
+            101,
+            102
+          ],
+          "productName": "Rice",
+          "barcode": "FC-12-31",
+          "packageSize": 500,
+          "packageSizeUnit": "g",
+          "saleUnit": "pack",
+          "packagedPhotoUrl": null,
+          "currency": "MMK",
+          "unitPrice": "8500",
+          "pricingVersion": 3,
+          "quantity": "2",
+          "lineTotal": "17000"
+        }
+      ]
+    }
+  },
+  "update": {
+    "method": "PUT",
+    "path": "/api/factory/orders/7c678e7b-e473-470e-9f27-98227a135a50",
+    "request": {
+      "buyerId": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+      "deliveryDate": "2026-11-01",
+      "phone": "091234567",
+      "address": "Yangon",
+      "note": "Morning delivery",
+      "lines": [
+        {
+          "costingSheetId": 12,
+          "costingItemId": 31,
+          "sourceVersion": 2,
+          "warehouseId": 4,
+          "locationId": 9,
+          "batch": "FG-A",
+          "productionIds": [
+            101,
+            102
+          ],
+          "quantity": "3",
+          "unitPrice": "8500",
+          "pricingVersion": 3,
+          "currency": "MMK"
+        }
+      ],
+      "version": 0
+    },
+    "status": 200,
+    "response": {
+      "id": "7c678e7b-e473-470e-9f27-98227a135a50",
+      "orderNumber": "FO-000000000001",
+      "status": "DRAFT",
+      "version": 1,
+      "clientDraftId": "c08aed45-a2d2-4414-b9bb-b1d5855b28b6",
+      "buyerId": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+      "customer": {
+        "id": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+        "type": "SHOP",
+        "code": "SHOP-001",
+        "name": "Downtown shop",
+        "phone": "091234567",
+        "address": "Yangon",
+        "active": true,
+        "version": 0
+      },
+      "deliveryDate": "2026-11-01",
+      "phone": "091234567",
+      "address": "Yangon",
+      "note": "Morning delivery",
+      "currency": "MMK",
+      "total": "25500",
+      "lines": [
+        {
+          "costingSheetId": 12,
+          "costingItemId": 31,
+          "sourceVersion": 2,
+          "warehouseId": 4,
+          "locationId": 9,
+          "batch": "FG-A",
+          "stockReference": "31:2:4:9:FG-A",
+          "productions": [
+            {
+              "id": 101,
+              "number": "FP-000000000101"
+            },
+            {
+              "id": 102,
+              "number": "FP-000000000102"
+            }
+          ],
+          "productionIds": [
+            101,
+            102
+          ],
+          "productName": "Rice",
+          "barcode": "FC-12-31",
+          "packageSize": 500,
+          "packageSizeUnit": "g",
+          "saleUnit": "pack",
+          "packagedPhotoUrl": null,
+          "currency": "MMK",
+          "unitPrice": "8500",
+          "pricingVersion": 3,
+          "quantity": "3",
+          "lineTotal": "25500"
+        }
+      ]
+    }
+  },
+  "confirm": {
+    "method": "POST",
+    "path": "/api/factory/orders/7c678e7b-e473-470e-9f27-98227a135a50/confirm",
+    "headers": {
+      "Idempotency-Key": "packing-confirm-001"
+    },
+    "request": {
+      "version": 1
+    },
+    "status": 200,
+    "response": {
+      "id": "7c678e7b-e473-470e-9f27-98227a135a50",
+      "orderNumber": "FO-000000000001",
+      "status": "CONFIRMED",
+      "version": 2,
+      "clientDraftId": "c08aed45-a2d2-4414-b9bb-b1d5855b28b6",
+      "buyerId": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+      "customer": {
+        "id": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+        "type": "SHOP",
+        "code": "SHOP-001",
+        "name": "Downtown shop",
+        "phone": "091234567",
+        "address": "Yangon",
+        "active": true,
+        "version": 0
+      },
+      "deliveryDate": "2026-11-01",
+      "phone": "091234567",
+      "address": "Yangon",
+      "note": "Morning delivery",
+      "currency": "MMK",
+      "total": "25500",
+      "lines": [
+        {
+          "costingSheetId": 12,
+          "costingItemId": 31,
+          "sourceVersion": 2,
+          "warehouseId": 4,
+          "locationId": 9,
+          "batch": "FG-A",
+          "stockReference": "31:2:4:9:FG-A",
+          "productions": [
+            {
+              "id": 101,
+              "number": "FP-000000000101"
+            },
+            {
+              "id": 102,
+              "number": "FP-000000000102"
+            }
+          ],
+          "productionIds": [
+            101,
+            102
+          ],
+          "productName": "Rice",
+          "barcode": "FC-12-31",
+          "packageSize": 500,
+          "packageSizeUnit": "g",
+          "saleUnit": "pack",
+          "packagedPhotoUrl": null,
+          "currency": "MMK",
+          "unitPrice": "8500",
+          "pricingVersion": 3,
+          "quantity": "3",
+          "lineTotal": "25500"
+        }
+      ]
+    }
+  },
+  "cancel": {
+    "method": "POST",
+    "path": "/api/factory/orders/7c678e7b-e473-470e-9f27-98227a135a50/cancel",
+    "headers": {
+      "Idempotency-Key": "packing-cancel-001"
+    },
+    "request": {
+      "version": 2
+    },
+    "status": 200,
+    "response": {
+      "id": "7c678e7b-e473-470e-9f27-98227a135a50",
+      "orderNumber": "FO-000000000001",
+      "status": "CANCELLED",
+      "version": 3,
+      "clientDraftId": "c08aed45-a2d2-4414-b9bb-b1d5855b28b6",
+      "buyerId": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+      "customer": {
+        "id": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+        "type": "SHOP",
+        "code": "SHOP-001",
+        "name": "Downtown shop",
+        "phone": "091234567",
+        "address": "Yangon",
+        "active": true,
+        "version": 0
+      },
+      "deliveryDate": "2026-11-01",
+      "phone": "091234567",
+      "address": "Yangon",
+      "note": "Morning delivery",
+      "currency": "MMK",
+      "total": "25500",
+      "lines": [
+        {
+          "costingSheetId": 12,
+          "costingItemId": 31,
+          "sourceVersion": 2,
+          "warehouseId": 4,
+          "locationId": 9,
+          "batch": "FG-A",
+          "stockReference": "31:2:4:9:FG-A",
+          "productions": [
+            {
+              "id": 101,
+              "number": "FP-000000000101"
+            },
+            {
+              "id": 102,
+              "number": "FP-000000000102"
+            }
+          ],
+          "productionIds": [
+            101,
+            102
+          ],
+          "productName": "Rice",
+          "barcode": "FC-12-31",
+          "packageSize": 500,
+          "packageSizeUnit": "g",
+          "saleUnit": "pack",
+          "packagedPhotoUrl": null,
+          "currency": "MMK",
+          "unitPrice": "8500",
+          "pricingVersion": 3,
+          "quantity": "3",
+          "lineTotal": "25500"
+        }
+      ]
+    }
+  },
+  "repriceAlternativeDraftBranch": {
+    "method": "POST",
+    "path": "/api/factory/orders/7c678e7b-e473-470e-9f27-98227a135a50/reprice",
+    "headers": {
+      "Idempotency-Key": "packing-reprice-001"
+    },
+    "request": {
+      "version": 1,
+      "lines": [
+        {
+          "costingItemId": 31,
+          "sourceVersion": 2,
+          "warehouseId": 4,
+          "locationId": 9,
+          "batch": "FG-A",
+          "pricingVersion": 4,
+          "unitPrice": "8500",
+          "currency": "MMK"
+        }
+      ]
+    },
+    "status": 200,
+    "response": {
+      "id": "7c678e7b-e473-470e-9f27-98227a135a50",
+      "orderNumber": "FO-000000000001",
+      "status": "DRAFT",
+      "version": 2,
+      "clientDraftId": "c08aed45-a2d2-4414-b9bb-b1d5855b28b6",
+      "buyerId": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+      "customer": {
+        "id": "a8c3dd9d-38ad-4fb8-a001-c30d6ba8ebbd",
+        "type": "SHOP",
+        "code": "SHOP-001",
+        "name": "Downtown shop",
+        "phone": "091234567",
+        "address": "Yangon",
+        "active": true,
+        "version": 0
+      },
+      "deliveryDate": "2026-11-01",
+      "phone": "091234567",
+      "address": "Yangon",
+      "note": "Morning delivery",
+      "currency": "MMK",
+      "total": "25500",
+      "lines": [
+        {
+          "costingSheetId": 12,
+          "costingItemId": 31,
+          "sourceVersion": 2,
+          "warehouseId": 4,
+          "locationId": 9,
+          "batch": "FG-A",
+          "stockReference": "31:2:4:9:FG-A",
+          "productions": [
+            {
+              "id": 101,
+              "number": "FP-000000000101"
+            },
+            {
+              "id": 102,
+              "number": "FP-000000000102"
+            }
+          ],
+          "productionIds": [
+            101,
+            102
+          ],
+          "productName": "Rice",
+          "barcode": "FC-12-31",
+          "packageSize": 500,
+          "packageSizeUnit": "g",
+          "saleUnit": "pack",
+          "packagedPhotoUrl": null,
+          "currency": "MMK",
+          "unitPrice": "8500",
+          "pricingVersion": 4,
+          "quantity": "3",
+          "lineTotal": "25500"
+        }
+      ]
+    }
+  }
+}
