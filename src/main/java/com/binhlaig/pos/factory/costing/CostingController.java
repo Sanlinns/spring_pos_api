@@ -19,7 +19,13 @@ public class CostingController {
     @GetMapping public Page<Sheet> list(Authentication a, @RequestParam(defaultValue="0") int page,
             @RequestParam(defaultValue="20") int size, @RequestParam(defaultValue="") String search,
             @RequestParam(required=false) CostingSheet.Status status) { return service.list(a, page, size, search, status); }
-    @GetMapping("/{id}") public Sheet get(Authentication a, @PathVariable Long id) { return service.get(a, id); }
+    @GetMapping("/{id}") public Sheet get(Authentication a, @PathVariable Long id,
+            @RequestParam(defaultValue="false") boolean includeArchived) { return service.get(a, id, includeArchived); }
+    @PostMapping("/{id}/archive") public Sheet archive(Authentication a, @PathVariable Long id, @RequestBody Version r) {
+        return service.archive(a, id, r.version());
+    }
+    @PostMapping("/{id}/items/{itemId}/archive") public Sheet archiveItem(Authentication a, @PathVariable Long id,
+            @PathVariable Long itemId, @RequestBody Version r) { return service.archiveItem(a, id, itemId, r.version()); }
     @PutMapping("/{id}") public Sheet update(Authentication a, @PathVariable Long id, @RequestBody Save r) { return service.update(a, id, r); }
     @DeleteMapping("/{id}") public ResponseEntity<Void> delete(Authentication a, @PathVariable Long id, @RequestParam Long version) {
         service.delete(a, id, version); return ResponseEntity.noContent().build();

@@ -14,6 +14,16 @@ import java.util.Map;
 
 @RestControllerAdvice(assignableTypes = CostingController.class) @Order(-10)
 public class CostingExceptionHandler {
+    @ExceptionHandler(CostingReferencedException.class)
+    ResponseEntity<?> referenced(CostingReferencedException ex, HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("timestamp", Instant.now().toString(),
+                "error", "COSTING_REFERENCED", "code", "COSTING_REFERENCED",
+                "message", ex.getMessage(), "path", request.getRequestURI()));
+    }
+    @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
+    ResponseEntity<?> integrity(Exception ex, HttpServletRequest request) {
+        return error(HttpStatus.CONFLICT, "Costing could not be changed; refresh and retry", request);
+    }
     @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class,
             MissingServletRequestParameterException.class, MissingServletRequestPartException.class})
     ResponseEntity<?> invalid(Exception ex, HttpServletRequest request) {

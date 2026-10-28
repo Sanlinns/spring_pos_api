@@ -139,6 +139,69 @@ class CostingServiceTest {
         return MockMvcBuilders.standaloneSetup(new CostingController(service))
                 .setControllerAdvice(new CostingExceptionHandler(),new GlobalExceptionHandler()).build();
     }
+    @Test void referencedDeleteHasSpecificCodeAndDoesNotMutateOrRegisterPhotoCleanup() throws Exception {
+        when(repo.referenced(10L,1L,2L)).thenReturn(true);
+        when(repo.referenced(10L,1L,null)).thenReturn(true);
+        sheet.getItems().getFirst().setOriginalImageStorageKey("history.jpg");
+        for(String path:List.of("/api/factory/costings/1/items/2", "/api/factory/costings/1"))
+            deletionApi().perform(delete(path+"?version=0").principal(auth)).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("COSTING_REFERENCED"))
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("archive")));
+        assertThat(sheet.getItems()).hasSize(1);verify(repo,never()).flush();verify(repo,never()).delete(any());
+        verifyNoInteractions(photos);
+    }
+    @Test void failedForeignKeyFlushLeavesImmediatelyAndDoesNotDeletePhotos() throws Exception {
+        TransactionSynchronizationManager.initSynchronization();
+        sheet.getItems().getFirst().setOriginalImageStorageKey("history.jpg");
+        doThrow(new org.springframework.dao.DataIntegrityViolationException("private SQL",
+                new java.sql.SQLException("private constraint", "23503"))).when(repo).flush();
+        deletionApi().perform(delete("/api/factory/costings/1/items/2?version=0").principal(auth))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("COSTING_REFERENCED"));
+        for(var sync:TransactionSynchronizationManager.getSynchronizations())sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+        verifyNoInteractions(photos);verify(repo,times(1)).flush();
+    }
+    @Test void explicitArchiveOfFinalizedItemPreservesSnapshotPhotosAndHistoricalAccess() throws Exception {
+        service.finalizeSheet(auth,1L,0L);
+        var item=sheet.getItems().getFirst();var snapshot=item.getSnapshot();
+        item.setOriginalImageStorageKey("history.jpg");
+        deletionApi().perform(post("/api/factory/costings/1/items/2/archive").principal(auth)
+                .contentType("application/json").content("{\"version\":0,\"archivedByAccountId\":999}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty())
+                .andExpect(jsonPath("$.status").value("FINALIZED"));
+        assertThat(item.isArchived()).isTrue();assertThat(item.getArchivedAt()).isNotNull();assertThat(item.getArchivedByAccountId()).isEqualTo(7L);
+        assertThat(item.getSnapshot()).isSameAs(snapshot);assertThat(item.getOriginalImageStorageKey()).isEqualTo("history.jpg");
+        assertThat(service.get(auth,1L,true).items()).hasSize(1);
+        verify(repo).recordArchiveVersion(10L,1L,0L);verifyNoInteractions(photos);
+        assertThatThrownBy(()->service.update(auth,1L,new Save("edit",0L,List.of()))).hasMessageContaining("409");
+    }
+    @Test void sheetArchiveIsVersionedAndFinalizedBusinessFieldsStayReadonly() throws Exception {
+        service.finalizeSheet(auth,1L,0L);
+        var before=sheet.getItems().getFirst().getSnapshot();
+        MockMvc mvc=deletionApi();
+        mvc.perform(post("/api/factory/costings/1/archive").principal(auth).contentType("application/json").content("{\"version\":1}"))
+                .andExpect(status().isConflict());
+        mvc.perform(post("/api/factory/costings/1/archive").principal(auth).contentType("application/json").content("{\"version\":0}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.archived").value(true))
+                .andExpect(jsonPath("$.archivedByAccountId").value(7)).andExpect(jsonPath("$.items").isEmpty());
+        assertThat(sheet.getItems().getFirst().getSnapshot()).isSameAs(before);
+        mvc.perform(get("/api/factory/costings/1?includeArchived=true").principal(auth)).andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(2));
+        assertThatThrownBy(()->service.update(auth,1L,new Save("edit",0L,List.of()))).hasMessageContaining("Archived");
+        verifyNoInteractions(photos);
+    }
+    @Test void archiveEndpointsRejectForeignMissingStaleAndUnprivilegedRequests() throws Exception {
+        MockMvc mvc=deletionApi();
+        for(String path:List.of("/api/factory/costings/1/archive","/api/factory/costings/1/items/2/archive")) {
+            mvc.perform(post(path).contentType("application/json").content("{\"version\":0}")).andExpect(status().isUnauthorized());
+            mvc.perform(post(path).principal(auth(AccountPrincipal.AccountType.STAFF,10,"ROLE_ADMIN")).contentType("application/json").content("{\"version\":0}")).andExpect(status().isForbidden());
+            for(String body:List.of("{}","{\"version\":-1}"))
+                mvc.perform(post(path).principal(auth).contentType("application/json").content(body)).andExpect(status().isBadRequest());
+        }
+        when(users.findById(7L)).thenReturn(Optional.of(User.builder().id(7L).shopId(20L).role(Role.ADMIN).build()));
+        when(shops.findById(20L)).thenReturn(Optional.of(Shop.builder().id(20L).businessType("FACTORY").build()));
+        var other=auth(AccountPrincipal.AccountType.USER,20,"ROLE_ADMIN");
+        mvc.perform(post("/api/factory/costings/1/items/2/archive").principal(other).contentType("application/json").content("{\"version\":0}")).andExpect(status().isNotFound());
+        verify(repo,never()).flush();verifyNoInteractions(photos);
+    }
     @Test void deleteEndpointsAllowBothStatusesAndReturnExpectedResponses() throws Exception {
         MockMvc mvc=deletionApi();
         for(CostingSheet.Status status:CostingSheet.Status.values()) {

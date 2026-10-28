@@ -65,13 +65,25 @@ public class ReceivingService {
         return result;
     }
     private CostingItem source(long shop,long sheet,long item,Long version) {
+        return source(shop,sheet,item,version,true);
+    }
+    private CostingItem source(long shop,long sheet,long item,Long version,boolean newSelection) {
         // Shared sheet lock prevents concurrent source deletion/version mutation until commit.
         var locked=db.queryForList("select id from factory_costing_sheets where id=? and shop_id=? for share",sheet,shop);
         if(locked.isEmpty()) throw error(HttpStatus.NOT_FOUND,"Costing source not found");
         var s=sheets.findByIdAndShopId(sheet,shop).orElseThrow(()->error(HttpStatus.NOT_FOUND,"Costing source not found"));
         var i=s.getItems().stream().filter(x->x.getId()==item).findFirst().orElseThrow(()->error(HttpStatus.NOT_FOUND,"Costing source not found"));
+        if(newSelection && (s.isArchived() || i.isArchived())) throw error(HttpStatus.NOT_FOUND,"Costing source is archived; select an active source");
         conflict(s.getStatus()!=CostingSheet.Status.FINALIZED,"Finalized costing source required");
-        conflict(version!=null && !version.equals(s.getVersion()),"Costing source changed; reload source");
+        if(version!=null && !version.equals(s.getVersion())) {
+            // Existing receipts retain their original version and frozen snapshot.
+            // Only explicitly recorded archive-only revisions may be crossed.
+            conflict(newSelection || version<0 || version>s.getVersion(),"Costing source changed; reload source");
+            long archiveRevisions=db.queryForObject(
+                    "select count(*) from factory_costing_archive_versions where shop_id=? and sheet_id=? and version>? and version<=?",
+                    Long.class,shop,sheet,version,s.getVersion());
+            conflict(archiveRevisions!=s.getVersion()-version,"Costing source changed; reload source");
+        }
         var r=i.getSnapshot();
         conflict(r==null || !r.ready() || r.values()==null,"Complete costing calculation required");
         var q=r.values().get("saleUnits"); var c=r.values().get("costPerUnit");
@@ -177,7 +189,7 @@ public class ReceivingService {
         return retry(p.shopId(),"CONFIRM",key,payload,()->{
             var r=row(p.shopId(),id,true);kind(r,request.stockKind());draft(r,request.version());
             if(request.stockKind()==StockKind.BULK) return confirmBulk(p,r,id);
-            source(p.shopId(),r.path("sheet_id").asLong(),r.path("item_id").asLong(),r.path("source_version").asLong());
+            source(p.shopId(),r.path("sheet_id").asLong(),r.path("item_id").asLong(),r.path("source_version").asLong(),false);
             location(p.shopId(),r.path("warehouse_id").asLong(),r.path("location_id").asLong());
             db.update("insert into factory_finished_movements(shop_id,receiving_id,quantity,created_by) values(?,?,?,?)",p.shopId(),id,r.path("actual_quantity").decimalValue(),p.accountId());
             int changed=db.update("insert into factory_finished_balances(shop_id,sheet_id,item_id,source_version,warehouse_id,location_id,batch,currency,sale_unit,quantity) select shop_id,sheet_id,item_id,source_version,warehouse_id,location_id,normalized_batch,currency,sale_unit,actual_quantity from factory_receivings where shop_id=? and id=? on conflict(shop_id,item_id,source_version,warehouse_id,location_id,batch) do update set quantity=factory_finished_balances.quantity+excluded.quantity where factory_finished_balances.currency=excluded.currency and factory_finished_balances.sale_unit=excluded.sale_unit",p.shopId(),id);
@@ -293,7 +305,7 @@ public class ReceivingService {
         return response(row(p.shopId(),id,false));
     }
     private JsonNode confirmBulk(AccountPrincipal p,ObjectNode r,long id) {
-        source(p.shopId(),r.path("sheet_id").asLong(),r.path("item_id").asLong(),r.path("source_version").asLong());
+        source(p.shopId(),r.path("sheet_id").asLong(),r.path("item_id").asLong(),r.path("source_version").asLong(),false);
         location(p.shopId(),r.path("warehouse_id").asLong(),r.path("location_id").asLong());
         var detail=bulkDetails(p.shopId(),id).getFirst();var b=r.path("snapshot").path("bulk");
         var count=(BigDecimal)detail.get("package_count");var quantity=(BigDecimal)detail.get("base_quantity");

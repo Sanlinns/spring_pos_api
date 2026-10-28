@@ -16,6 +16,9 @@ public class CostingSheet {
     int calculationVersion = CostingCalculator.VERSION;
     @Version Long version;
     Instant createdAt = Instant.now(), updatedAt = Instant.now(), finalizedAt;
+    boolean archived;
+    Instant archivedAt;
+    Long archivedByAccountId;
     @OneToMany(mappedBy = "sheet", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("displayOrder asc") List<CostingItem> items = new ArrayList<>();
     public enum Status { DRAFT, FINALIZED }

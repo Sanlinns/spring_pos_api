@@ -131,8 +131,8 @@ class ReceivingPostgresTest {
  }
  @Test void sourceDeletionIsProtectedIncludingCancelledHistory() {
   var draft=create("delete-protection","a");receiving.cancel(auth,draft.path("id").asLong(),new Version(0L));
-  assertThatThrownBy(()->costing.deleteItem(auth,source.id(),source.items().getFirst().id(),source.version())).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
-  assertThatThrownBy(()->costing.delete(auth,source.id(),source.version())).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+  assertThatThrownBy(()->costing.deleteItem(auth,source.id(),source.items().getFirst().id(),source.version())).isInstanceOf(CostingReferencedException.class);
+  assertThatThrownBy(()->costing.delete(auth,source.id(),source.version())).isInstanceOf(CostingReferencedException.class);
   assertThat(costing.get(auth,source.id()).items()).hasSize(1);
  }
  @Test void crossShopIdsBarcodeLocationsAndKeysNeverLeak() {
@@ -325,5 +325,91 @@ class ReceivingPostgresTest {
    assertThatThrownBy(()->receiving.warehouses(denied)).hasMessageContaining("403");
   when(shops.findById(10L)).thenReturn(Optional.of(Shop.builder().id(10L).businessType("RESTAURANT").build()));
   assertThatThrownBy(()->receiving.warehouses(auth)).hasMessageContaining("403");
+ }
+
+ @Test void referencedFinalizedItemArchiveKeepsHistoryStockPhotosAndSibling() throws Exception {
+  var draft=costing.create(auth,new CostingDtos.Save("Archive",null,List.of(CostingCalculatorTest.input(),CostingCalculatorTest.input("clientItemId","sibling"))));
+  var file=new org.springframework.mock.web.MockMultipartFile("file",new byte[]{1});
+  var metadata=new PhotoStorage.Metadata("image/jpeg",1,1,1);
+  when(photos.write(file)).thenReturn(new PhotoStorage.Stored("historical.jpg",metadata));
+  when(photos.read("historical.jpg")).thenReturn(new byte[]{42});
+  draft=costing.upload(auth,draft.id(),draft.items().getFirst().id(),CostingDtos.Slot.PACKAGED,draft.version(),file);
+  source=costing.finalizeSheet(auth,draft.id(),draft.version());
+  long item=source.items().getFirst().id();
+  var receipt=create("archive-item-receipt","archive");
+  receipt=receiving.confirm(auth,receipt.path("id").asLong(),"archive-item-confirm",new Version(0L));
+  var history=receiving.get(auth,receipt.path("id").asLong());String before=archiveHistorySnapshot();
+  assertThatThrownBy(()->costing.deleteItem(auth,source.id(),item,source.version())).isInstanceOf(CostingReferencedException.class);
+  var archived=costing.archiveItem(auth,source.id(),item,source.version());
+  assertThat(archived.items()).hasSize(1);assertThat(archived.version()).isGreaterThan(source.version());
+  assertThat(costing.get(auth,source.id(),true).items()).hasSize(2);
+  assertThat(db.queryForObject("select archived_by_account_id from factory_costing_items where id=?",Long.class,item)).isEqualTo(7L);
+  assertThatThrownBy(()->receiving.lookup(auth,"FC-"+source.id()+"-"+item)).hasMessageContaining("archived");
+  assertThatThrownBy(()->receiving.create(auth,"archive-item-new",standard("new-batch"))).hasMessageContaining("archived");
+  assertThat(receiving.get(auth,receipt.path("id").asLong())).isEqualTo(history);
+  assertThat(archiveHistorySnapshot()).isEqualTo(before);
+  assertThat(costing.image(auth,source.id(),item,CostingDtos.Slot.PACKAGED).bytes()).containsExactly((byte)42);
+  verify(photos,never()).delete("historical.jpg");
+  assertThatThrownBy(()->costing.archiveItem(auth,source.id(),item,source.version())).hasMessageContaining("409");
+ }
+ @Test void sheetArchiveHidesSelectionButExistingDraftStillConfirmsAcrossOnlyArchiveRevisions() {
+  var receipt=create("archive-sheet-draft","archive-sheet");long item=source.items().getFirst().id();
+  var archived=costing.archive(auth,source.id(),source.version());
+  assertThat(archived.archived()).isTrue();assertThat(archived.archivedAt()).isNotNull();assertThat(archived.archivedByAccountId()).isEqualTo(7L);
+  assertThat(costing.list(auth,0,20,"",null).getContent()).noneMatch(s->s.id().equals(source.id()));
+  assertThatThrownBy(()->receiving.lookup(auth,"FC-"+source.id()+"-"+item)).hasMessageContaining("archived");
+  assertThat(receiving.get(auth,receipt.path("id").asLong()).path("snapshot")).isEqualTo(receipt.path("snapshot"));
+  var confirmed=receiving.confirm(auth,receipt.path("id").asLong(),"archive-sheet-confirm",new Version(0L));
+  assertThat(confirmed.path("status").asText()).isEqualTo("CONFIRMED");
+  assertThatThrownBy(()->costing.delete(auth,source.id(),archived.version())).isInstanceOf(CostingReferencedException.class);
+  assertThatThrownBy(()->db.update("update factory_costing_sheets set title='changed' where id=?",source.id())).hasMessageContaining("read-only");
+  assertThatThrownBy(()->db.update("update factory_costing_items set inputs=jsonb_set(inputs,'{product}','\"changed\"') where id=?",item)).hasMessageContaining("read-only");
+ }
+ @Test void existingBulkDraftCanConfirmAfterItemArchiveWithoutChangingItsSnapshot() {
+  var receipt=receiving.create(auth,"archive-bulk-draft",bulk("archive-bulk","2",null));
+  long item=source.items().getFirst().id();
+  var archived=costing.archiveItem(auth,source.id(),item,source.version());
+  assertThat(archived.items()).isEmpty();
+  var confirmed=receiving.confirm(auth,receipt.path("id").asLong(),"archive-bulk-confirm",new Version(0L,StockKind.BULK));
+  assertThat(confirmed.path("status").asText()).isEqualTo("CONFIRMED");
+  assertThat(confirmed.path("snapshot")).isEqualTo(receipt.path("snapshot"));
+  assertThat(count("factory_bulk_movements")).isEqualTo(1);
+ }
+ @Test void receivingCreationWinsRaceAndDeleteReturnsReferencedWithoutAbortedTransactionReuse() throws Exception {
+  var created=new CountDownLatch(1);var release=new CountDownLatch(1);var attempted=new CountDownLatch(1);
+  var pool=Executors.newFixedThreadPool(2);
+  try {
+   var insert=pool.submit(()->new TransactionTemplate(transactions).execute(tx->{
+    var r=create("race-receiving-first","race");created.countDown();
+    try {if(!release.await(10,TimeUnit.SECONDS))throw new IllegalStateException("Timeout");}catch(InterruptedException e){throw new RuntimeException(e);}return r;
+   }));
+   assertThat(created.await(10,TimeUnit.SECONDS)).isTrue();
+   var deletion=pool.submit(()->{attempted.countDown();costing.deleteItem(auth,source.id(),source.items().getFirst().id(),source.version());});
+   assertThat(attempted.await(10,TimeUnit.SECONDS)).isTrue();assertThat(deletion.isDone()).isFalse();release.countDown();
+   insert.get(10,TimeUnit.SECONDS);
+   assertThatThrownBy(()->deletion.get(10,TimeUnit.SECONDS)).hasCauseInstanceOf(CostingReferencedException.class);
+   assertThat(costing.get(auth,source.id()).items()).hasSize(1);
+  } finally {release.countDown();pool.shutdownNow();}
+ }
+ @Test void deletionWinsRaceAndNewReceivingCannotReferenceDeletedItem() throws Exception {
+  var deleted=new CountDownLatch(1);var release=new CountDownLatch(1);var attempted=new CountDownLatch(1);
+  var pool=Executors.newFixedThreadPool(2);
+  try {
+   var deletion=pool.submit(()->new TransactionTemplate(transactions).execute(tx->{
+    var result=costing.deleteItem(auth,source.id(),source.items().getFirst().id(),source.version());deleted.countDown();
+    try {if(!release.await(10,TimeUnit.SECONDS))throw new IllegalStateException("Timeout");}catch(InterruptedException e){throw new RuntimeException(e);}return result;
+   }));
+   assertThat(deleted.await(10,TimeUnit.SECONDS)).isTrue();
+   var creation=pool.submit(()->{attempted.countDown();return create("race-delete-first","race");});
+   assertThat(attempted.await(10,TimeUnit.SECONDS)).isTrue();assertThat(creation.isDone()).isFalse();release.countDown();
+   deletion.get(10,TimeUnit.SECONDS);assertThatThrownBy(()->creation.get(10,TimeUnit.SECONDS)).hasMessageContaining("Costing source not found");
+   assertThat(count("factory_receivings")).isZero();
+  } finally {release.countDown();pool.shutdownNow();}
+ }
+ String archiveHistorySnapshot() {
+  var text=new StringBuilder();
+  for(String table:db.queryForList("select tablename from pg_tables where schemaname=current_schema() and tablename like 'factory_%' and tablename not in ('factory_costing_sheets','factory_costing_items','factory_costing_archive_versions') order by tablename",String.class))
+   text.append(db.queryForObject("select coalesce(jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text),'[]')::text from "+table+" t",String.class));
+  return text.toString();
  }
 }

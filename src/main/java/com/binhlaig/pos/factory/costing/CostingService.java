@@ -7,6 +7,7 @@ import com.binhlaig.pos.shop.RegionCurrency;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.*;
 import org.springframework.security.core.Authentication;
@@ -42,11 +43,33 @@ public class CostingService {
         return sheets.findByIdAndShopId(id, owner(auth).shopId()).orElseThrow(() ->
                 new ResponseStatusException(HttpStatus.NOT_FOUND, "Costing sheet not found"));
     }
+    private CostingSheet findForUpdate(Authentication auth, Long id) {
+        long shop = owner(auth).shopId();
+        // Same lock order as Receiving: shop, then sheet, then items/references.
+        sheets.lockShop(shop);
+        sheets.lockSheet(id, shop);
+        return sheets.findByIdAndShopId(id, shop).orElseThrow(() ->
+                new ResponseStatusException(HttpStatus.NOT_FOUND, "Costing sheet not found"));
+    }
+    private void unreferenced(CostingSheet s, Long itemId) {
+        if (sheets.referenced(s.getShopId(), s.getId(), itemId)) throw new CostingReferencedException();
+    }
+    private RuntimeException deletionFailure(DataIntegrityViolationException ex) {
+        for (Throwable cause=ex; cause!=null; cause=cause.getCause()) {
+            if (cause instanceof java.sql.SQLException sql && "23503".equals(sql.getSQLState()))
+                return new CostingReferencedException();
+        }
+        return ex;
+    }
+    private void active(CostingSheet s) {
+        if (s.isArchived()) throw new ResponseStatusException(HttpStatus.CONFLICT, "Archived costing is read-only");
+    }
     private void version(CostingSheet s, Long version) {
         if (version == null || version < 0) throw new IllegalArgumentException("Nonnegative version required");
         if (!Objects.equals(s.getVersion(), version)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Costing changed; reload before retrying");
     }
     private void editable(CostingSheet s) {
+        active(s);
         if (s.getStatus() != CostingSheet.Status.DRAFT) throw new ResponseStatusException(HttpStatus.CONFLICT, "Finalized costing is read-only; copy to a draft");
     }
     private void touch(CostingSheet s) { s.setUpdatedAt(Instant.now()); }
@@ -59,8 +82,11 @@ public class CostingService {
             if (!ids.add(input.clientItemId())) throw new IllegalArgumentException("Duplicate clientItemId");
         }
         Map<String, CostingItem> old = new HashMap<>();
-        s.getItems().forEach(i -> old.put(i.getClientItemId(), i));
-        List<CostingItem> removed = s.getItems().stream().filter(i -> !ids.contains(i.getClientItemId())).toList();
+        s.getItems().stream().filter(i -> !i.isArchived()).forEach(i -> old.put(i.getClientItemId(), i));
+        if (s.getItems().stream().anyMatch(i -> i.isArchived() && ids.contains(i.getClientItemId())))
+            throw new IllegalArgumentException("Archived item client identity cannot be reused");
+        List<CostingItem> removed = s.getItems().stream().filter(i -> !i.isArchived() && !ids.contains(i.getClientItemId())).toList();
+        for (CostingItem item : removed) unreferenced(s, item.getId());
         for (CostingItem item : removed) { removePhotosAfterCommit(item); s.getItems().remove(item); }
         if (!removed.isEmpty()) { touch(s); sheets.flush(); }
         int order = 0;
@@ -82,32 +108,83 @@ public class CostingService {
     @Transactional(readOnly = true)
     public Sheet get(Authentication auth, Long id) { return response(find(auth, id)); }
     @Transactional(readOnly = true)
+    public Sheet get(Authentication auth, Long id, boolean includeArchived) { return response(find(auth, id), includeArchived); }
+    @Transactional(readOnly = true)
     public Page<Sheet> list(Authentication auth, int page, int size, String search, CostingSheet.Status status) {
         AccountPrincipal p = owner(auth);
         if (page < 0 || size < 1 || size > 100 || search.length() > 200) throw new IllegalArgumentException("Invalid pagination or search");
         return sheets.search(p.shopId(), status, search, PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "updatedAt", "id"))).map(this::response);
     }
     public Sheet update(Authentication auth, Long id, Save request) {
-        CostingSheet s = find(auth, id); version(s, request.version()); editable(s); apply(s, request);
+        CostingSheet s = findForUpdate(auth, id); version(s, request.version()); editable(s); apply(s, request);
         sheets.flush(); return response(s);
     }
     public void delete(Authentication auth, Long id, Long v) {
-        CostingSheet s = find(auth, id); version(s, v);
-        s.getItems().forEach(this::removePhotosAfterCommit); sheets.delete(s); sheets.flush();
+        CostingSheet s = findForUpdate(auth, id);
+        version(s, v);
+        unreferenced(s, null);
+        // Finalized status alone does not prohibit this dedicated delete endpoint.
+        // Referenced records remain protected by the existing database constraints.
+        try {
+            s.getItems().forEach(this::removePhotosAfterCommit);
+            sheets.delete(s);
+            sheets.flush();
+        } catch (DataIntegrityViolationException ex) {
+            log.error(
+                    "Costing sheet DELETE failed: shopId={}, sheetId={}, requestedVersion={}, status={}",
+                    s.getShopId(), id, v, s.getStatus(), ex);
+            // Leave immediately; a failed SQL transaction must never be reused.
+            // Photo cleanup runs only after commit.
+            throw deletionFailure(ex);
+        }
     }
     public Sheet deleteItem(Authentication auth, Long id, Long itemId, Long v) {
-        CostingSheet s = find(auth, id); version(s, v);
+        CostingSheet s = findForUpdate(auth, id);
+        version(s, v);
         CostingItem removed = item(s, itemId);
-        removePhotosAfterCommit(removed);
-        s.getItems().remove(removed);
-        // Do not rewrite siblings or snapshots, including on finalized sheets.
-        touch(s); sheets.flush(); return response(s);
+        unreferenced(s, itemId);
+        try {
+            removePhotosAfterCommit(removed);
+            s.getItems().remove(removed);
+            // Do not rewrite siblings or snapshots, including on finalized sheets.
+            touch(s);
+            sheets.flush();
+            return response(s);
+        } catch (DataIntegrityViolationException ex) {
+            log.error(
+                    "Costing item DELETE failed: shopId={}, sheetId={}, itemId={}, requestedVersion={}, status={}",
+                    s.getShopId(), id, itemId, v, s.getStatus(), ex);
+            throw deletionFailure(ex);
+        }
+    }
+    public Sheet archiveItem(Authentication auth, Long id, Long itemId, Long v) {
+        CostingSheet s = findForUpdate(auth, id); version(s, v); active(s);
+        CostingItem i = item(s, itemId);
+        if (!i.isArchived()) {
+            i.setArchived(true); i.setArchivedAt(Instant.now());
+            i.setArchivedByAccountId(AccountPrincipal.require(auth).accountId());
+            touch(s); sheets.flush();
+            sheets.recordArchiveVersion(s.getShopId(), s.getId(), s.getVersion());
+        }
+        return response(s);
+    }
+    public Sheet archive(Authentication auth, Long id, Long v) {
+        CostingSheet s = findForUpdate(auth, id); version(s, v);
+        if (!s.isArchived()) {
+            s.setArchived(true); s.setArchivedAt(Instant.now());
+            s.setArchivedByAccountId(AccountPrincipal.require(auth).accountId());
+            touch(s); sheets.flush();
+            sheets.recordArchiveVersion(s.getShopId(), s.getId(), s.getVersion());
+        }
+        return response(s);
     }
     public Sheet finalizeSheet(Authentication auth, Long id, Long v) {
-        CostingSheet s = find(auth, id); version(s, v);
+        CostingSheet s = findForUpdate(auth, id); version(s, v);
+        active(s);
         if (s.getStatus() == CostingSheet.Status.FINALIZED) return response(s);
-        if (s.getItems().isEmpty()) throw new IllegalArgumentException("At least one complete item required");
+        if (s.getItems().stream().noneMatch(i -> !i.isArchived())) throw new IllegalArgumentException("At least one complete item required");
         for (CostingItem i : s.getItems()) {
+            if (i.isArchived()) continue;
             CostingCalculator.Result result = calculator.calculate(i.getInputs());
             if (!result.ready()) throw new IllegalArgumentException("Incomplete item " + i.getClientItemId() + ": " + result.errors());
             i.setSnapshot(result);
@@ -117,13 +194,15 @@ public class CostingService {
         s.setFinalizedAt(Instant.now()); touch(s); sheets.flush(); return response(s);
     }
     public Sheet copy(Authentication auth, Long id, Long v) {
-        CostingSheet source = find(auth, id); version(source, v);
+        CostingSheet source = findForUpdate(auth, id); version(source, v);
+        active(source);
+        var sourceItems = source.getItems().stream().filter(i -> !i.isArchived()).toList();
         CostingSheet draft = new CostingSheet(); draft.setShopId(source.getShopId());
         draft.setCreatedByAccountId(AccountPrincipal.require(auth).accountId()); draft.setCurrencyCode(source.getCurrencyCode());
-        apply(draft, new Save(source.getTitle(), null, source.getItems().stream().map(CostingItem::getInputs).toList()));
+        apply(draft, new Save(source.getTitle(), null, sourceItems.stream().map(CostingItem::getInputs).toList()));
         // Each copy owns independent files, so deleting either sheet cannot break the other.
-        for (int n = 0; n < source.getItems().size(); n++) {
-            CostingItem from = source.getItems().get(n), to = draft.getItems().get(n);
+        for (int n = 0; n < sourceItems.size(); n++) {
+            CostingItem from = sourceItems.get(n), to = draft.getItems().get(n);
             for (Slot slot : Slot.values()) {
                 String key = key(from, slot);
                 if (key != null) {
@@ -147,12 +226,14 @@ public class CostingService {
         else { i.setPackagedImageStorageKey(file == null ? null : file.key()); i.setPackagedMetadata(file == null ? null : file.metadata()); }
     }
     public Sheet upload(Authentication auth, Long id, Long itemId, Slot slot, Long v, MultipartFile file) throws IOException {
-        CostingSheet s = find(auth, id); version(s, v); editable(s); CostingItem i = item(s, itemId);
+        CostingSheet s = findForUpdate(auth, id); version(s, v); editable(s); CostingItem i = item(s, itemId);
+        if (i.isArchived()) throw new ResponseStatusException(HttpStatus.CONFLICT, "Archived item is read-only");
         PhotoStorage.Stored stored = photos.write(file); cleanupNewOnRollback(stored.key());
         deleteAfterCommit(key(i, slot)); setPhoto(i, slot, stored); touch(s); sheets.flush(); return response(s);
     }
     public Sheet deleteImage(Authentication auth, Long id, Long itemId, Slot slot, Long v) {
-        CostingSheet s = find(auth, id); version(s, v); editable(s); CostingItem i = item(s, itemId);
+        CostingSheet s = findForUpdate(auth, id); version(s, v); editable(s); CostingItem i = item(s, itemId);
+        if (i.isArchived()) throw new ResponseStatusException(HttpStatus.CONFLICT, "Archived item is read-only");
         deleteAfterCommit(key(i, slot)); setPhoto(i, slot, null); touch(s); sheets.flush(); return response(s);
     }
     @Transactional(readOnly = true)
@@ -175,18 +256,20 @@ public class CostingService {
             @Override public void afterCompletion(int status) { if (status != STATUS_COMMITTED) deleteQuietly(key); }
         });
     }
-    Sheet response(CostingSheet s) {
-        List<Item> items = s.getItems().stream().sorted(Comparator.comparingInt(CostingItem::getDisplayOrder)).map(i ->
+    Sheet response(CostingSheet s) { return response(s, false); }
+    private Sheet response(CostingSheet s, boolean includeArchived) {
+        List<Item> items = s.getItems().stream().filter(i -> includeArchived || !s.isArchived() && !i.isArchived()).sorted(Comparator.comparingInt(CostingItem::getDisplayOrder)).map(i ->
                 new Item(i.getId(), i.getClientItemId(), i.getDisplayOrder(), i.getInputs(), i.getOriginalImageStorageKey() != null,
                         i.getPackagedImageStorageKey() != null, i.getOriginalMetadata(), i.getPackagedMetadata(),
-                        s.getStatus() == CostingSheet.Status.FINALIZED ? i.getSnapshot() : calculator.calculate(i.getInputs()))).toList();
+                        s.getStatus() == CostingSheet.Status.FINALIZED ? i.getSnapshot() : calculator.calculate(i.getInputs()),
+                        i.isArchived(), i.getArchivedAt(), i.getArchivedByAccountId())).toList();
         List<CostingCalculator.Result> valid = items.stream().map(Item::calculation).filter(CostingCalculator.Result::ready).toList();
         BigDecimal cost = sum(valid, "packedCost"), revenue = sum(valid, "revenue"), discounted = sum(valid, "discountedRevenue");
         Totals totals = new Totals(valid.size(), items.size(), valid.isEmpty() ? null : cost,
                 valid.isEmpty() ? null : revenue, valid.isEmpty() ? null : revenue.subtract(cost), margin(revenue, cost),
                 valid.isEmpty() ? null : discounted, valid.isEmpty() ? null : discounted.subtract(cost), margin(discounted, cost));
         return new Sheet(s.getId(), s.getTitle(), s.getCurrencyCode(), s.getStatus(), s.getCalculationVersion(), s.getVersion(),
-                s.getCreatedAt(), s.getUpdatedAt(), s.getFinalizedAt(), items, totals);
+                s.getCreatedAt(), s.getUpdatedAt(), s.getFinalizedAt(), items, totals, s.isArchived(), s.getArchivedAt(), s.getArchivedByAccountId());
     }
     private BigDecimal sum(List<CostingCalculator.Result> results, String key) { return results.stream().map(r -> r.values().get(key)).reduce(BigDecimal.ZERO, BigDecimal::add); }
     private BigDecimal margin(BigDecimal revenue, BigDecimal cost) { return revenue.signum() == 0 ? null : CostingCalculator.div(revenue.subtract(cost), revenue).multiply(CostingCalculator.H); }

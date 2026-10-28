@@ -69,7 +69,7 @@ class DispatchMigrationPostgresTest {
             String oldQuery="SELECT 1 FROM factory_orders o WHERE o.shop_id=NEW.shop_id AND o.id=NEW.order_id AND o.status='CONFIRMED' AND o.version=NEW.order_version";
             String newQuery="SELECT 1 FROM factory_orders fo WHERE fo.shop_id=NEW.shop_id AND fo.id=NEW.order_id AND fo.status='CONFIRMED' AND fo.version=NEW.order_version";
             assertThat(before).contains(oldQuery);
-            var flyway=Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).load();
+            var flyway=Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).target("49").load();
             assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);flyway.validate();
             String after=db.queryForObject("select pg_get_functiondef('factory_dispatch_guard()'::regprocedure)",String.class).replace("\r\n","\n");
             assertThat(after).isEqualTo(before.replace(oldQuery,newQuery));

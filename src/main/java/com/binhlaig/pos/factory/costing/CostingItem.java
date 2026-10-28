@@ -11,6 +11,9 @@ public class CostingItem {
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "costing_sheet_id", nullable = false) CostingSheet sheet;
     @Column(nullable = false, length = 100) String clientItemId;
     int displayOrder;
+    boolean archived;
+    java.time.Instant archivedAt;
+    Long archivedByAccountId;
     @JdbcTypeCode(SqlTypes.JSON) @Column(columnDefinition = "jsonb", nullable = false) CostingInput inputs;
     @JdbcTypeCode(SqlTypes.JSON) @Column(columnDefinition = "jsonb") CostingCalculator.Result snapshot;
     String originalImageStorageKey, packagedImageStorageKey;

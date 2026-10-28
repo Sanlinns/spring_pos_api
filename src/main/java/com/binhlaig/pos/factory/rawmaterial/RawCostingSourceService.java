@@ -19,14 +19,26 @@ public class RawCostingSourceService {
  private final CostingCalculator calculator;
 
  public ObjectNode source(long shop,long sheet,long item,Long version) {
+  return source(shop,sheet,item,version,true);
+ }
+ private ObjectNode source(long shop,long sheet,long item,Long version,boolean newSelection) {
   var sheets=db.queryForList("select * from factory_costing_sheets where shop_id=? and id=? for share",shop,sheet);
   if(sheets.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Costing source not found");
   var s=sheets.getFirst();
   if(!"FINALIZED".equals(s.get("status"))) throw new ResponseStatusException(HttpStatus.CONFLICT,"Finalized costing source required");
-  if(version==null || version.longValue()!=((Number)s.get("version")).longValue()) throw new ResponseStatusException(HttpStatus.CONFLICT,"Costing source changed; reload before receiving");
-  var items=db.queryForList("select id,client_item_id,inputs::text,snapshot::text from factory_costing_items where costing_sheet_id=? and id=?",sheet,item);
+  long current=((Number)s.get("version")).longValue();
+  if(version==null || version!=current) {
+   if(newSelection || version==null || version<0 || version>current)
+    throw new ResponseStatusException(HttpStatus.CONFLICT,"Costing source changed; reload before receiving");
+   long revisions=db.queryForObject(
+    "select count(*) from factory_costing_archive_versions where shop_id=? and sheet_id=? and version>? and version<=?",Long.class,shop,sheet,version,current);
+   if(revisions!=current-version) throw new ResponseStatusException(HttpStatus.CONFLICT,"Costing source changed; reload before receiving");
+  }
+  var items=db.queryForList("select id,client_item_id,inputs::text,snapshot::text,archived from factory_costing_items where costing_sheet_id=? and id=?",sheet,item);
   if(items.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Costing source item not found");
   var i=items.getFirst();
+  if(newSelection && (Boolean.TRUE.equals(s.get("archived")) || Boolean.TRUE.equals(i.get("archived"))))
+   throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Costing source is archived; select an active source");
   try {
    var input=json.readValue((String)i.get("inputs"),CostingInput.class);
    var stored=i.get("snapshot")==null?null:json.readValue((String)i.get("snapshot"),CostingCalculator.Result.class);
@@ -103,7 +115,7 @@ public class RawCostingSourceService {
   var reference=batch?null:standaloneReference(shop,((Number)receipt.get("id")).longValue());
   if(!batch && reference==null)return;
   var mapping=mapping(shop,((Number)(batch?receipt.get("costing_mapping_id"):reference.get("mapping_id"))).longValue());
-  var snapshot=source(shop,((Number)mapping.get("sheet_id")).longValue(),((Number)mapping.get("item_id")).longValue(),((Number)(batch?receipt.get("costing_source_version"):reference.get("source_version"))).longValue());
+  var snapshot=source(shop,((Number)mapping.get("sheet_id")).longValue(),((Number)mapping.get("item_id")).longValue(),((Number)(batch?receipt.get("costing_source_version"):reference.get("source_version"))).longValue(),false);
   if(!batch)snapshot=standaloneSnapshot(snapshot);
   try {
    boolean same=Boolean.TRUE.equals(db.queryForObject("select ?::jsonb = ?::jsonb",Boolean.class,json.writeValueAsString(snapshot),(batch?receipt.get("costing_snapshot"):reference.get("snapshot")).toString()));
