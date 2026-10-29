@@ -56,7 +56,7 @@ class CostingPostgresTest {
         photoDir=Files.createTempDirectory("costing-photos-");
         try(Connection c=connect();Statement s=c.createStatement()) {
             s.execute("CREATE SCHEMA "+SCHEMA);s.execute("SET search_path TO "+SCHEMA);
-            s.execute("CREATE TABLE products(id bigint PRIMARY KEY); CREATE TABLE shops(id bigint PRIMARY KEY); CREATE TABLE users(id bigint PRIMARY KEY); INSERT INTO shops VALUES(10),(20); INSERT INTO users VALUES(7)");
+            s.execute("CREATE TABLE products(id bigint PRIMARY KEY); CREATE TABLE shops(id bigint PRIMARY KEY,business_type text NOT NULL DEFAULT 'FACTORY'); CREATE TABLE users(id bigint PRIMARY KEY,shop_id bigint NOT NULL DEFAULT 10 REFERENCES shops(id),roles text NOT NULL DEFAULT 'ADMIN'); INSERT INTO shops VALUES(10),(20); INSERT INTO users VALUES(7)");
         }
         r.add("spring.datasource.url",CostingPostgresTest::url);
         r.add("spring.datasource.username",()->"postgres");
@@ -85,7 +85,7 @@ class CostingPostgresTest {
         if(photoDir!=null)try(var paths=Files.walk(photoDir)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}
     }
     @Test void flywayMigrationNumericColumnsSnapshotsCurrencyAndVersions() {
-        assertThat(jdbc.queryForObject("select version from flyway_schema_history where success and type='SQL' order by installed_rank desc limit 1",String.class)).isEqualTo("51");
+        assertThat(jdbc.queryForObject("select version from flyway_schema_history where success and type='SQL' order by installed_rank desc limit 1",String.class)).isEqualTo("55");
         var created=service.create(auth,request(null));
         assertThat(created.version()).isZero();
         assertThat(jdbc.queryForObject("select purchase from factory_costing_items where costing_sheet_id=?",java.math.BigDecimal.class,created.id())).isEqualByComparingTo("100000");

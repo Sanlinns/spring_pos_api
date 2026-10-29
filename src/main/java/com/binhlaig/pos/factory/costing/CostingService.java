@@ -56,7 +56,8 @@ public class CostingService {
     }
     private RuntimeException deletionFailure(DataIntegrityViolationException ex) {
         for (Throwable cause=ex; cause!=null; cause=cause.getCause()) {
-            if (cause instanceof java.sql.SQLException sql && "23503".equals(sql.getSQLState()))
+            if (cause instanceof java.sql.SQLException sql && ("23503".equals(sql.getSQLState())
+                    || "23514".equals(sql.getSQLState()) && sql.getMessage().contains("COSTING_REFERENCED")))
                 return new CostingReferencedException();
         }
         return ex;
@@ -73,7 +74,7 @@ public class CostingService {
         if (s.getStatus() != CostingSheet.Status.DRAFT) throw new ResponseStatusException(HttpStatus.CONFLICT, "Finalized costing is read-only; copy to a draft");
     }
     private void touch(CostingSheet s) { s.setUpdatedAt(Instant.now()); }
-    private void apply(CostingSheet s, Save request) {
+    private void apply(CostingSheet s, Save request, Long actor) {
         if (request == null || request.title() == null || request.title().isBlank() || request.title().length() > 200
                 || request.items() == null || request.items().size() > 100) throw new IllegalArgumentException("Title and up to 100 items required");
         Set<String> ids = new HashSet<>();
@@ -87,7 +88,7 @@ public class CostingService {
             throw new IllegalArgumentException("Archived item client identity cannot be reused");
         List<CostingItem> removed = s.getItems().stream().filter(i -> !i.isArchived() && !ids.contains(i.getClientItemId())).toList();
         for (CostingItem item : removed) unreferenced(s, item.getId());
-        for (CostingItem item : removed) { removePhotosAfterCommit(item); s.getItems().remove(item); }
+        for (CostingItem item : removed) { sheets.auditDeletion(s.getShopId(),actor,s.getId(),item.getId()); removePhotosAfterCommit(item); s.getItems().remove(item); }
         if (!removed.isEmpty()) { touch(s); sheets.flush(); }
         int order = 0;
         for (CostingInput input : request.items()) {
@@ -103,7 +104,7 @@ public class CostingService {
         AccountPrincipal p = owner(auth);
         CostingSheet s = new CostingSheet(); s.setShopId(p.shopId()); s.setCreatedByAccountId(p.accountId());
         s.setCurrencyCode(RegionCurrency.forRegion(shops.findById(p.shopId()).orElseThrow().getRegion()).code());
-        apply(s, request); return response(sheets.saveAndFlush(s));
+        apply(s, request, p.accountId()); return response(sheets.saveAndFlush(s));
     }
     @Transactional(readOnly = true)
     public Sheet get(Authentication auth, Long id) { return response(find(auth, id)); }
@@ -116,7 +117,7 @@ public class CostingService {
         return sheets.search(p.shopId(), status, search, PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "updatedAt", "id"))).map(this::response);
     }
     public Sheet update(Authentication auth, Long id, Save request) {
-        CostingSheet s = findForUpdate(auth, id); version(s, request.version()); editable(s); apply(s, request);
+        CostingSheet s = findForUpdate(auth, id); version(s, request.version()); editable(s); apply(s, request, AccountPrincipal.require(auth).accountId());
         sheets.flush(); return response(s);
     }
     public void delete(Authentication auth, Long id, Long v) {
@@ -126,6 +127,7 @@ public class CostingService {
         // Finalized status alone does not prohibit this dedicated delete endpoint.
         // Referenced records remain protected by the existing database constraints.
         try {
+            sheets.auditDeletion(s.getShopId(),AccountPrincipal.require(auth).accountId(),id,null);
             s.getItems().forEach(this::removePhotosAfterCommit);
             sheets.delete(s);
             sheets.flush();
@@ -144,6 +146,7 @@ public class CostingService {
         CostingItem removed = item(s, itemId);
         unreferenced(s, itemId);
         try {
+            sheets.auditDeletion(s.getShopId(),AccountPrincipal.require(auth).accountId(),id,itemId);
             removePhotosAfterCommit(removed);
             s.getItems().remove(removed);
             // Do not rewrite siblings or snapshots, including on finalized sheets.
@@ -199,7 +202,7 @@ public class CostingService {
         var sourceItems = source.getItems().stream().filter(i -> !i.isArchived()).toList();
         CostingSheet draft = new CostingSheet(); draft.setShopId(source.getShopId());
         draft.setCreatedByAccountId(AccountPrincipal.require(auth).accountId()); draft.setCurrencyCode(source.getCurrencyCode());
-        apply(draft, new Save(source.getTitle(), null, sourceItems.stream().map(CostingItem::getInputs).toList()));
+        apply(draft, new Save(source.getTitle(), null, sourceItems.stream().map(CostingItem::getInputs).toList()), AccountPrincipal.require(auth).accountId());
         // Each copy owns independent files, so deleting either sheet cannot break the other.
         for (int n = 0; n < sourceItems.size(); n++) {
             CostingItem from = sourceItems.get(n), to = draft.getItems().get(n);

@@ -6,6 +6,8 @@ import org.springframework.data.domain.*;
 import java.util.*;
 
 public interface CostingRepository extends JpaRepository<CostingSheet, Long> {
+    @Query(value="select cast(factory_audit_costing_delete(:shop,:actor,:sheet,cast(:item as bigint)) as text)",nativeQuery=true)
+    String auditDeletion(@Param("shop") Long shop,@Param("actor") Long actor,@Param("sheet") Long sheet,@Param("item") Long item);
     Optional<CostingSheet> findByIdAndShopId(Long id, Long shopId);
     @Query(value="select cast(pg_advisory_xact_lock(:shop) as text)", nativeQuery=true)
     String lockShop(@Param("shop") Long shop);
@@ -19,8 +21,15 @@ public interface CostingRepository extends JpaRepository<CostingSheet, Long> {
           union all select shop_id,sheet_id,item_id from factory_productions
           union all select shop_id,sheet_id,item_id from factory_raw_costing_mappings
           union all select shop_id,sheet_id,null::bigint from factory_raw_receiving_batches
+          union all select shop_id,sheet_id,item_id from factory_packing_product_deletions
+          union all select shop_id,(snapshot->'record'->>'sheet_id')::bigint,(snapshot->'record'->>'item_id')::bigint
+            from factory_deletion_audit where module in ('receivings','productions') and operation='DELETE'
         ) r where shop_id=:shop and sheet_id=:sheet
           and (cast(:item as bigint) is null or item_id=cast(:item as bigint)))
+        or exists(select 1 from factory_orders o cross join lateral jsonb_array_elements(
+          coalesce(o.document->'lines','[]'::jsonb)||coalesce(o.import_payload->'lines','[]'::jsonb)) e
+          where o.shop_id=:shop and e->>'costingSheetId'=cast(:sheet as text)
+            and (cast(:item as bigint) is null or e->>'costingItemId'=cast(:item as text)))
         """, nativeQuery=true)
     boolean referenced(@Param("shop") Long shop, @Param("sheet") Long sheet, @Param("item") Long item);
     @Modifying

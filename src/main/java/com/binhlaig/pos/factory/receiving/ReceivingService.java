@@ -238,8 +238,8 @@ public class ReceivingService {
         result.set("previousReceipts",json.valueToTree(db.queryForList("select id,receiving_number,batch,actual_quantity,received_date from factory_receivings where shop_id=? and item_id=? and status='CONFIRMED' and not exists(select 1 from factory_bulk_receipt_details d where d.shop_id=factory_receivings.shop_id and d.receiving_id=factory_receivings.id) order by id",p.shopId(),i.getId())));
         return result;
     }
-    public List<Map<String,Object>> warehouses(Authentication a) { return db.queryForList("select id,name,active from factory_warehouses where shop_id=? order by id",owner(a).shopId()); }
-    public List<Map<String,Object>> locations(Authentication a,long warehouse) { return db.queryForList("select id,name,active from factory_locations where shop_id=? and warehouse_id=? order by id",owner(a).shopId(),warehouse); }
+    public List<Map<String,Object>> warehouses(Authentication a) { return db.queryForList("select id,name,active,version from factory_warehouses where shop_id=? order by id",owner(a).shopId()); }
+    public List<Map<String,Object>> locations(Authentication a,long warehouse) { return db.queryForList("select id,name,active,version from factory_locations where shop_id=? and warehouse_id=? order by id",owner(a).shopId(),warehouse); }
     public Map<String,Object> warehouse(Authentication a,Long id,Place place) {
         var p=owner(a);text(place.name(),200,true);lock(p.shopId());
         if(id==null) id=db.queryForObject("insert into factory_warehouses(shop_id,name,active) values(?,?,?) returning id",Long.class,p.shopId(),place.name().strip(),place.active());

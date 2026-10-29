@@ -171,10 +171,11 @@ public class PackingService {
  static void version(JsonNode old,JsonNode request){conflict(number(old,"version")!=number(request,"version"),"STALE_VERSION",Map.of("currentVersion",old.path("version")));}
  static void draft(JsonNode old){conflict(!old.path("status").asText().equals("DRAFT"),"INVALID_STATUS",Map.of("status",old.path("status")));}
  static String stockKey(JsonNode l){return number(l,"costingItemId")+":"+number(l,"sourceVersion")+":"+number(l,"warehouseId")+":"+number(l,"locationId")+":"+text(l.path("batch").asText(),100,true).toUpperCase(Locale.ROOT);}
- ObjectNode resolve(long shop,JsonNode l){
+ ObjectNode resolve(long shop,JsonNode l){return resolve(shop,l,true);}
+ ObjectNode resolve(long shop,JsonNode l,boolean allowArchived){
   db.queryForList("select id from factory_costing_sheets where shop_id=? and id=? for share",shop,number(l,"costingSheetId"));
   db.queryForList("select l.id from factory_locations l join factory_warehouses w on w.shop_id=l.shop_id and w.id=l.warehouse_id where l.shop_id=? and l.warehouse_id=? and l.id=? for share of l,w",shop,number(l,"warehouseId"),number(l,"locationId"));
-  var rows=db.queryForList("select * from factory_packing_stock where shop_id=? and sheet_id=? and item_id=? and source_version=? and warehouse_id=? and location_id=? and batch=upper(trim(?))",shop,number(l,"costingSheetId"),number(l,"costingItemId"),number(l,"sourceVersion"),number(l,"warehouseId"),number(l,"locationId"),text(l.path("batch").asText(),100,true));
+  var rows=db.queryForList("select * from "+(allowArchived?"factory_packing_stock_all":"factory_packing_stock")+" where shop_id=? and sheet_id=? and item_id=? and source_version=? and warehouse_id=? and location_id=? and batch=upper(trim(?))",shop,number(l,"costingSheetId"),number(l,"costingItemId"),number(l,"sourceVersion"),number(l,"warehouseId"),number(l,"locationId"),text(l.path("batch").asText(),100,true));
   conflict(rows.isEmpty(),"STOCK_UNAVAILABLE",Map.of("stockReference",stockKey(l)));
   var p=product(rows.getFirst());conflict(!p.path("orderable").asBoolean(),"PRICE_UNAVAILABLE",p);return p;
  }
@@ -192,7 +193,7 @@ public class PackingService {
   for(var l:lines){
    String key=stockKey(l);if(!seen.add(key))throw new IllegalArgumentException("Duplicate stock key");
    var qty=decimal(l,"quantity");if(qty.signum()<=0||qty.stripTrailingZeros().scale()>0||qty.compareTo(BigDecimal.TEN.pow(24))>=0)throw new IllegalArgumentException("Quantity requires positive whole packages below 1e24");
-   ObjectNode current=resolve(shop,l);ObjectNode line;
+   ObjectNode current=resolve(shop,l,accepted.containsKey(key));ObjectNode line;
    if(accepted.containsKey(key)){var frozen=accepted.get(key);conflict(number(l,"costingSheetId")!=number(frozen,"costingSheetId"),"INVALID_STOCK_REFERENCE",Map.of());line=((ObjectNode)frozen).deepCopy();}
    else {quote(l,current);line=current.deepCopy();for(String field:List.of("onHandQuantity","reservedQuantity","availableQuantity","orderable"))line.remove(field);}
    String money=line.path("currency").asText();if(!Set.of("MMK","JPY").contains(money))throw new IllegalArgumentException("Unsupported currency");

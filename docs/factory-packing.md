@@ -318,19 +318,11 @@ was created by Hibernate rather than an earlier Flyway migration.
 
 ### Implementation verification
 
-- PostgreSQL 16.14 targeted run: 39 tests passed, 0 failures/errors/skips,
-  including 22 permanent-product-deletion database tests and existing Packing
-  Order deletion/permission/controller tests.
-- Command: `.\mvnw.cmd '-Dtest=PackingProductDeletePostgresTest,PackingProductDeleteApiTest,PackingControllerTest,PackingDeletePostgresTest,PackingDeletePermissionTest' test`.
-- Full run with COSTING_TEST_URL enabled: 397 tests, 6 failures, 0 errors,
-  49 skipped. Five older assertions assume fixed migration versions/counts:
-  CostingPostgresTest.flywayMigrationNumericColumnsSnapshotsCurrencyAndVersions;
-  FactoryCheckoutMigrationPostgresTest.v43UpgradePreservesExistingReceiptMappingSaleAndBalanceAndSeedsSharedRevision;
-  RawReceivingBatchMigrationPostgresTest.upgradeFromV41PreservesRawInventoryAndLegacyQuantityConstraints;
-  ReceivingMigrationPostgresTest.freshReceivingSchemaAppliesOriginalV38ThenV39AndValidates;
-  ReceivingMigrationPostgresTest.upgradeFromOriginalAppliedV38PreservesAllReceivingAndStockData.
-  ReceivingPostgresTest.apiValidationErrorsAndDeletionConflictAreStructured
-  also expects 409 but receives 400 in the unchanged Receiving API.
-- Logs: target/packing-product-final-test.log and
-  target/packing-product-full-test.log. Tests used a disposable PostgreSQL
-  container and isolated schemas; no production database was accessed.
+The Packing product and order deletion tests are included in the unified Factory
+verification: 439 tests, 0 failures, 0 errors, 49 skipped on disposable PostgreSQL
+16.14. Current commands and coverage are in the management documentation below.
+
+Unified Warehouse, Receiving, Costing, Production and Packing deletion previews,
+idempotent delete requests, and Packing archive/restore routes are documented in
+[factory-deletion-management.md](factory-deletion-management.md). Packing archive
+filters active lists and lookup while preserving existing order and stock workflows.

@@ -39,7 +39,7 @@ class ReceivingPostgresTest {
  static final String SCHEMA="receiving_"+UUID.randomUUID().toString().replace("-","");
  static Connection connect() throws SQLException {return DriverManager.getConnection(CostingPostgresTest.url(),"postgres",System.getenv().getOrDefault("COSTING_TEST_PASSWORD",""));}
  @DynamicPropertySource static void properties(DynamicPropertyRegistry r) throws Exception {
-  try(var c=connect();var s=c.createStatement()) {s.execute("CREATE SCHEMA "+SCHEMA);s.execute("SET search_path TO "+SCHEMA);s.execute("CREATE TABLE products(id bigint PRIMARY KEY); CREATE TABLE shops(id bigint PRIMARY KEY); CREATE TABLE users(id bigint PRIMARY KEY); INSERT INTO shops VALUES(10),(20); INSERT INTO users VALUES(7),(8)");}
+  try(var c=connect();var s=c.createStatement()) {s.execute("CREATE SCHEMA "+SCHEMA);s.execute("SET search_path TO "+SCHEMA);s.execute("CREATE TABLE products(id bigint PRIMARY KEY); CREATE TABLE shops(id bigint PRIMARY KEY,business_type text NOT NULL DEFAULT 'FACTORY'); CREATE TABLE users(id bigint PRIMARY KEY,shop_id bigint NOT NULL DEFAULT 10 REFERENCES shops(id),roles text NOT NULL DEFAULT 'ADMIN'); INSERT INTO shops VALUES(10),(20); INSERT INTO users VALUES(7),(8)");}
   r.add("spring.datasource.url",CostingPostgresTest::url);r.add("spring.datasource.username",()->"postgres");r.add("spring.datasource.password",()->System.getenv().getOrDefault("COSTING_TEST_PASSWORD",""));
   r.add("spring.datasource.hikari.connection-init-sql",()->"SET search_path TO "+SCHEMA);r.add("spring.flyway.schemas",()->SCHEMA);r.add("spring.flyway.default-schema",()->SCHEMA);r.add("spring.jpa.properties.hibernate.default_schema",()->SCHEMA);
  }
@@ -202,12 +202,12 @@ class ReceivingPostgresTest {
  }
  @Test void apiValidationErrorsAndDeletionConflictAreStructured() throws Exception {
   var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(new ReceivingController(receiving),new CostingController(costing))
-   .setControllerAdvice(new ReceivingExceptionHandler(),new com.binhlaig.pos.common.GlobalExceptionHandler()).build();
+   .setControllerAdvice(new ReceivingExceptionHandler(),new CostingExceptionHandler(),new com.binhlaig.pos.common.GlobalExceptionHandler()).build();
   mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/factory/receivings").principal(auth).contentType("application/json").content("{}"))
    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isBadRequest()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.error").exists());
   var receipt=create("http-constraint","a");
   mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/factory/costings/"+source.id()+"?version="+source.version()).principal(auth))
-   .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isConflict()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Costing history")));
+   .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isConflict()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("COSTING_REFERENCED"));
  }
  Save bulk(String batch,String count,Long version) {
   return new Save(source.id(),source.items().getFirst().id(),source.version(),version,null,null,batch,warehouse,location,LocalDate.of(2026,10,23),null,"",StockKind.BULK,new BigDecimal(count));
