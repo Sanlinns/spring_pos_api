@@ -33,4 +33,18 @@ class PackingControllerTest {
   mvc.perform(post("/api/factory/orders").header("Idempotency-Key","packing-key").contentType("application/json").content("{}"))
    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("PRICE_CHANGED")).andExpect(jsonPath("$.details.current.unitPrice").value("123.456789"));
  }
+
+ @Test void deleteReturnsJsonAndPreservesConflictDetails() throws Exception {
+  var id=UUID.randomUUID();
+  when(service.delete(any(),eq(id),any())).thenReturn(new ObjectMapper().readTree("{\"deleted\":true,\"version\":1}"));
+  mvc.perform(delete("/api/factory/orders/"+id).contentType("application/json").content("{\"version\":0}"))
+   .andExpect(status().isOk()).andExpect(jsonPath("$.deleted").value(true));
+  when(service.delete(any(),eq(id),any())).thenThrow(new PackingService.Conflict("STALE_VERSION",Map.of("currentVersion",2)));
+  mvc.perform(delete("/api/factory/orders/"+id).contentType("application/json").content("{\"version\":0}"))
+   .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("STALE_VERSION"));
+ }
+ @Test void malformedDeleteCannotReachService() throws Exception {
+  mvc.perform(delete("/api/factory/orders/not-a-uuid").contentType("application/json").content("{}"))
+   .andExpect(status().isBadRequest());verifyNoInteractions(service);
+ }
 }

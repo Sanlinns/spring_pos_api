@@ -24,6 +24,39 @@ public class PackingService {
  private final UserRepository users;
  private final ShopRepository shops;
 
+ @Transactional
+ public JsonNode deletePackingProduct(Authentication authentication,DeletePackingProductRequest request){
+  var principal=owner(authentication);
+  var violations=jakarta.validation.Validation.buildDefaultValidatorFactory();
+  try(var factory=violations){
+   if(request==null || !factory.getValidator().validate(request).isEmpty())throw new IllegalArgumentException("Complete product identity and Production versions required");
+  }
+  try {
+   return tree(db.queryForObject("select factory_delete_packing_product(?,?,?,?,?,?,?,?::jsonb,?)::text",String.class,
+    principal.shopId(),principal.accountId(),request.costingSheetId(),request.costingItemId(),request.sourceVersion(),request.warehouseId(),request.locationId(),
+    encode(Map.of("batch",request.batch().strip().toUpperCase(Locale.ROOT),"productions",request.productions())),request.reason()));
+  } catch(org.springframework.dao.DataAccessException failure){
+   Throwable cause=failure.getMostSpecificCause();
+   if(cause instanceof java.sql.SQLException sql){
+    String code=Objects.toString(sql.getMessage(),"");
+    for(String expected:List.of("PACKING_PRODUCT_REFERENCED","PACKING_PRODUCT_DISPATCHED","PACKING_PRODUCT_SOLD","PACKING_PRODUCT_STOCK_CONFLICT","PACKING_PRODUCT_IMMUTABLE_DEPENDENCY","STALE_VERSION"))
+     if(code.contains(expected))throw new Conflict(expected,Map.of("message",switch(expected){
+      case "STALE_VERSION" -> "Reload product and Production versions";
+      case "PACKING_PRODUCT_REFERENCED" -> "Order or reservation history must be retained";
+      case "PACKING_PRODUCT_DISPATCHED" -> "Dispatch history must be retained";
+      case "PACKING_PRODUCT_SOLD" -> "POS sale history must be retained";
+      case "PACKING_PRODUCT_STOCK_CONFLICT" -> "Finished or Bulk inventory does not reconcile with its recorded movements";
+      default -> "Retained mapping, receiving, archive, other Production, or irreversible waste prevents deletion";
+     }));
+    if(code.contains("PACKING_PRODUCT_NOT_FOUND"))throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Packing Product not found");
+    if("42501".equals(sql.getSQLState()))throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Factory deletion authorization required");
+    if("23503".equals(sql.getSQLState()))throw new Conflict("PACKING_PRODUCT_IMMUTABLE_DEPENDENCY",Map.of("message","Dependent history must be retained"));
+    if(Set.of("40P01","40001","55P03").contains(sql.getSQLState()))throw new Conflict("PACKING_PRODUCT_STOCK_CONFLICT",Map.of("message","Concurrent stock change; reload and retry"));
+   }
+   throw failure;
+  }
+ }
+
  public static class Conflict extends RuntimeException {
   public final String code; public final Object details;
   Conflict(String code,Object details){super(code);this.code=code;this.details=details;}
@@ -120,18 +153,18 @@ public class PackingService {
   if(key==null||!key.matches("[A-Za-z0-9._:-]{8,128}"))throw new IllegalArgumentException("Idempotency-Key requires 8..128 ASCII letters, digits, . _ : -");
   lock(shop);String body=encode(payload);
   var previous=db.queryForList("select payload::text,response::text from factory_order_idempotency where shop_id=? and operation=? and key=?",shop,operation,key);
-  if(!previous.isEmpty()){var r=previous.getFirst();conflict(!tree(body).equals(tree((String)r.get("payload"))),"IDEMPOTENCY_CONFLICT",Map.of("operation",operation));return tree((String)r.get("response"));}
+  if(!previous.isEmpty()){var r=previous.getFirst();conflict(!tree(body).equals(tree((String)r.get("payload"))),"IDEMPOTENCY_CONFLICT",Map.of("operation",operation));var cached=tree((String)r.get("response")); if(cached.hasNonNull("id")) order(shop,uuid(cached,"id")); return cached;}
   var result=action.get();db.update("insert into factory_order_idempotency(shop_id,operation,key,payload,response) values(?,?,?,?::jsonb,?::jsonb)",shop,operation,key,body,encode(result));return result;
  }
  ObjectNode order(long shop,UUID id){
-  var rows=db.queryForList("select *,document::text as body from factory_orders where shop_id=? and id=?",shop,id);
+  var rows=db.queryForList("select *,document::text as body from factory_orders where shop_id=? and id=? and deleted_at is null",shop,id);
   if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Order not found");var r=rows.getFirst();var n=(ObjectNode)tree((String)r.get("body"));
   n.put("id",id.toString());n.put("orderNumber",(String)r.get("order_number"));n.put("status",(String)r.get("status"));n.put("version",((Number)r.get("version")).longValue());n.set("clientDraftId",json.valueToTree(r.get("client_draft_id")));return n;
  }
  public JsonNode getOrder(Authentication a,UUID id){return order(owner(a).shopId(),id);}
  public Object orders(Authentication a,String status,int page,int size){
   long shop=owner(a).shopId();page(page,size);if(status!=null&&!Set.of("DRAFT","CONFIRMED","CANCELLED").contains(status))throw new IllegalArgumentException("Invalid status");
-  String where=" where shop_id=?"+(status==null?"":" and status=?");var args=new ArrayList<Object>();args.add(shop);if(status!=null)args.add(status);
+  String where=" where shop_id=? and deleted_at is null"+(status==null?"":" and status=?");var args=new ArrayList<Object>();args.add(shop);if(status!=null)args.add(status);
   long total=db.queryForObject("select count(*) from factory_orders"+where,Long.class,args.toArray());args.add(size);args.add((long)page*size);
   var ids=db.query("select id from factory_orders"+where+" order by created_at desc,id limit ? offset ?",(r,n)->r.getObject(1,UUID.class),args.toArray());return Map.of("content",ids.stream().map(id->order(shop,id)).toList(),"totalElements",total,"page",page,"size",size);
  }
@@ -175,6 +208,19 @@ public class PackingService {
    var doc=document(p.shopId(),request,null);UUID id=UUID.randomUUID();db.update("insert into factory_orders(id,shop_id,buyer_id,client_draft_id,import_payload,document,created_by) values(?,?,?,?,?::jsonb,?::jsonb,?)",id,p.shopId(),uuid(request,"buyerId"),client,encode(request),encode(doc),p.accountId());return order(p.shopId(),id);
   });
  }
+ public JsonNode delete(Authentication a,UUID id,JsonNode request){
+  var p=owner(a);long shop=p.shopId();lock(shop);
+  var rows=db.queryForList("select status,version,deleted_at from factory_orders where shop_id=? and id=? for update",shop,id);
+  if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Order not found");
+  var row=rows.getFirst();long requested=number(request,"version"), current=((Number)row.get("version")).longValue();
+  // Exact retry of the successful deletion is safe even after a lost response.
+  if(row.get("deleted_at")!=null){conflict(requested!=current-1,"STALE_VERSION",Map.of("currentVersion",current));return json.createObjectNode().put("id",id.toString()).put("deleted",true).put("version",current);}
+  conflict(requested!=current,"STALE_VERSION",Map.of("currentVersion",current));
+  conflict(!"DRAFT".equals(row.get("status")),"INVALID_STATUS",Map.of("message","Only DRAFT orders can be deleted. Use the existing cancellation workflow for CONFIRMED orders; CANCELLED history is retained."));
+  conflict(Boolean.TRUE.equals(db.queryForObject("select factory_order_has_references(?,?)",Boolean.class,shop,id)),"ORDER_REFERENCED",Map.of("message","Order has reservation, dispatch or fulfillment history and must be retained"));
+  conflict(db.update("update factory_orders set deleted_at=now(),deleted_by=?,version=version+1,updated_at=now() where shop_id=? and id=? and version=? and deleted_at is null",p.accountId(),shop,id,requested)!=1,"STALE_VERSION",Map.of("currentVersion",current));
+  return json.createObjectNode().put("id",id.toString()).put("deleted",true).put("version",current+1);
+ }
  public JsonNode update(Authentication a,UUID id,JsonNode request){
   long shop=owner(a).shopId();lock(shop);var old=order(shop,id);version(old,request);draft(old);var doc=document(shop,request,old);
   db.update("update factory_orders set buyer_id=?,document=?::jsonb,version=version+1,updated_at=now() where shop_id=? and id=?",uuid(request,"buyerId"),encode(doc),shop,id);return order(shop,id);
@@ -210,4 +256,3 @@ public class PackingService {
   });
  }
 }
-

@@ -178,3 +178,159 @@ Changed files:
 - `docs/factory-packing.md`, `docs/factory-packing-examples.json`: contracts, import/retry rules, examples and verification record.
 
 Limitations: owner-only access initially; no customer create idempotency endpoint; barcode lookup pages at 100 stock keys; no replacement pricing across copied Costing items; no transfers, consignment, returns or cancel-remaining operation. Dispatch fulfillment is documented separately. An order reserves from the shared established stock key; it does not allocate particular Production IDs within that key.
+
+## Permanent Packing Product deletion
+
+`DELETE /api/factory/packing/products` requires an authenticated Factory owner
+with both the persisted ADMIN role and ROLE_ADMIN authority. Tenant and deleting
+user IDs come only from the validated principal. This does not delete an order.
+
+```json
+{
+  "costingSheetId": 12,
+  "costingItemId": 31,
+  "sourceVersion": 2,
+  "warehouseId": 4,
+  "locationId": 9,
+  "batch": "FG-A",
+  "productions": [{"id": 101, "version": 1}, {"id": 102, "version": 1}],
+  "reason": "Unused production entered in error"
+}
+```
+
+All identity fields and the complete, distinct list of confirmed Production IDs
+and versions are required. Product listing and barcode lookup now include
+`productions[].version`. `sourceVersion` identifies the original Costing revision;
+it is not an optimistic version. Reload the product before deletion. Batch is
+trimmed and uppercased. Reason is optional, at most 1000 characters. Up to 1000
+Productions may be submitted; larger aggregates must be reviewed separately.
+
+HTTP 200 is returned only after the surrounding Spring transaction commits:
+
+```json
+{"deleted":true,"costingItemId":31,"sourceVersion":2,"warehouseId":4,"locationId":9,"batch":"FG-A"}
+```
+
+Deletion removes all contributing confirmed Productions, their output and
+consumption rows, and the exact finished balance. `factory_packing_stock` is a
+view and is never deleted directly. The deleted identity disappears from both
+Packing Products and barcode lookup. Other stock identities with the same
+barcode remain discoverable. There is no tombstone hiding the original stock.
+A repeated delete returns 404; two simultaneous deletes cannot both succeed.
+
+Eligibility is validated inside PostgreSQL after locking. Refusal cases include:
+
+- Any order document referencing the exact stock identity, including DRAFT,
+  CANCELLED and soft-deleted orders, and any reservation (even released).
+- Dispatch movements or POS sales; even an unused immutable POS mapping blocks
+  deletion. Order, dispatch, payment and sale history is never removed.
+- A Finished Receiving sharing the stock key, warehouse archive metadata, or
+  draft/cancelled Productions sharing the output identity.
+- Nonzero recorded Production waste, which cannot safely be returned to usable Bulk stock.
+- Missing/mismatched consumption or output ledgers, insufficient/extra finished
+  stock, nonzero reservations, or a Bulk balance that does not reconcile with
+  receipt movements minus all historical Production consumptions.
+- Changed/missing Production IDs or versions, or any remaining foreign key
+  dependency. Costing, Receiving and their financial/raw-material histories stay.
+
+Production consumes **Bulk base quantity**, not `factory_raw_balances` lots.
+Reversal restores each eligible Production's recorded consumption (only runs
+with zero recorded waste), grouped by original Bulk batch; it never infers consumption
+from current finished stock. This is an administrative reversal of an erroneous
+unused run, not a physical disassembly or a return workflow. Do not use it for
+actual lost/destroyed stock. Other Productions' Bulk consumption and output are
+preserved, including later runs; no raw receiving lot is credited. There is no
+Production-output-to-Production-input dependency in the current schema. Future
+inventory operations introducing such dependencies must extend this validator
+before becoming eligible for this deletion mechanism.
+
+Lock order is the existing shop advisory transaction lock, Production rows by
+ID, Bulk keys in batch order, then the finished balance. The shop lock is shared
+with checkout, receiving, production, order confirmation, dispatch and warehouse
+archiving. Row locks and foreign keys provide additional protection. The
+Production-set comparison detects stale views, including newly added runs.
+Any failure rolls back inventory, deletions, stock events and audit together.
+Deadlock/serialization conflicts return 409; reload before retrying.
+
+Errors have a `code` plus `details.message` for domain conflicts:
+
+| HTTP | Code / meaning |
+| --- | --- |
+| 400 | INVALID_REQUEST: incomplete identity or invalid versions/text |
+| 401 | Unauthenticated session |
+| 403 | Factory owner/ADMIN authorization required |
+| 404 | Unknown or other-tenant Packing Product |
+| 409 | PACKING_PRODUCT_REFERENCED: order or reservation history |
+| 409 | PACKING_PRODUCT_DISPATCHED: dispatch history |
+| 409 | PACKING_PRODUCT_SOLD: POS sale history |
+| 409 | PACKING_PRODUCT_STOCK_CONFLICT: ledger mismatch or concurrent change |
+| 409 | PACKING_PRODUCT_IMMUTABLE_DEPENDENCY: mapping, receiving, archive or other retained reference |
+| 409 | STALE_VERSION: reload complete Production set and versions |
+| 500 | INTERNAL_ERROR: unexpected database failure; no successful deletion |
+
+V53 adds the immutable `factory_packing_product_deletions` audit with tenant and
+full product identity, full Production snapshots/IDs, name, barcode, previous
+stock, each Bulk reversal, actor, timestamp and optional reason. Audit UPDATE,
+DELETE and TRUNCATE are rejected. Authentication secrets are not recorded.
+Stock events and revision counters are updated transactionally for polling.
+Existing Production idempotency responses remain historical evidence; they do
+not recreate deleted Productions or make them selectable.
+
+### Database privileges
+
+Use a trusted migration owner and a separate runtime role without SUPERUSER,
+BYPASSRLS, ownership, schema CREATE or membership in the migration role. Runtime
+must not receive writes to `factory_packing_delete_scope` or the deletion audit,
+nor blanket grants on all new tables. The migration revokes PUBLIC access to
+these tables and EXECUTE on the deletion operation/private scope helper. Grant
+only this operation explicitly to the trusted backend runtime role (replace
+`app_schema` and `app_runtime` with deployment values):
+
+```sql
+GRANT EXECUTE ON FUNCTION app_schema.factory_delete_packing_product(
+ bigint,bigint,bigint,bigint,bigint,bigint,bigint,jsonb,text
+) TO app_runtime;
+```
+
+The shared backend database role is trusted to pass the authenticated actor and
+tenant; it is not an end-user database interface. The function additionally
+checks persisted actor shop/ADMIN and Factory business type. SECURITY DEFINER
+functions pin the migration schema, pg_catalog and pg_temp (last); caller search
+paths/temp tables cannot replace trusted relations. The private scope records
+only the validated tenant/Production IDs for the current backend and transaction
+and is removed before return. No caller-set session flag, generic bypass,
+trigger disabling, replication-role change or cascading history deletion exists.
+As with existing immutable guards, database owners/superusers can change DDL;
+these administrative credentials must not be exposed to ordinary queries.
+
+Integration tests require an explicitly disposable database named `costing_test`:
+
+```powershell
+$env:COSTING_TEST_URL='jdbc:postgresql://localhost:55439/costing_test'
+$env:COSTING_TEST_PASSWORD='<test password>'
+.\mvnw.cmd '-Dtest=PackingProductDeletePostgresTest,PackingProductDeleteApiTest' test
+```
+
+The PostgreSQL tests execute real V36-V53 Factory migrations after a V35 baseline
+and provision minimal legacy Hibernate tables, matching existing Factory tests.
+The legacy all-migrations-from-empty path fails at V26 because `pos_receipts`
+was created by Hibernate rather than an earlier Flyway migration.
+
+### Implementation verification
+
+- PostgreSQL 16.14 targeted run: 39 tests passed, 0 failures/errors/skips,
+  including 22 permanent-product-deletion database tests and existing Packing
+  Order deletion/permission/controller tests.
+- Command: `.\mvnw.cmd '-Dtest=PackingProductDeletePostgresTest,PackingProductDeleteApiTest,PackingControllerTest,PackingDeletePostgresTest,PackingDeletePermissionTest' test`.
+- Full run with COSTING_TEST_URL enabled: 397 tests, 6 failures, 0 errors,
+  49 skipped. Five older assertions assume fixed migration versions/counts:
+  CostingPostgresTest.flywayMigrationNumericColumnsSnapshotsCurrencyAndVersions;
+  FactoryCheckoutMigrationPostgresTest.v43UpgradePreservesExistingReceiptMappingSaleAndBalanceAndSeedsSharedRevision;
+  RawReceivingBatchMigrationPostgresTest.upgradeFromV41PreservesRawInventoryAndLegacyQuantityConstraints;
+  ReceivingMigrationPostgresTest.freshReceivingSchemaAppliesOriginalV38ThenV39AndValidates;
+  ReceivingMigrationPostgresTest.upgradeFromOriginalAppliedV38PreservesAllReceivingAndStockData.
+  ReceivingPostgresTest.apiValidationErrorsAndDeletionConflictAreStructured
+  also expects 409 but receives 400 in the unchanged Receiving API.
+- Logs: target/packing-product-final-test.log and
+  target/packing-product-full-test.log. Tests used a disposable PostgreSQL
+  container and isolated schemas; no production database was accessed.
