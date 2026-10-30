@@ -47,6 +47,8 @@ services:
       APP_LOCATION_REVERSE_GEOCODING_TIMEOUT_MS: ${APP_LOCATION_REVERSE_GEOCODING_TIMEOUT_MS:-1200}
       APP_LOCATION_REVERSE_GEOCODING_USER_AGENT: ${APP_LOCATION_REVERSE_GEOCODING_USER_AGENT:-POS-DeviceLocation/1.0}
       APP_UPLOAD_DIR: /app/uploads
+      FACTORY_COSTING_PHOTO_DIR: /app/private-costing-photos
+
       JPA_DDL_AUTO: ${JPA_DDL_AUTO:-none}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       RESEND_FROM_EMAIL: ${RESEND_FROM_EMAIL:-no-reply@binhlaig.com}
@@ -55,7 +57,9 @@ services:
       - "8080:8080"
     volumes:
       - pos_uploads:/app/uploads
+      - pos_costing_photos:/app/private-costing-photos
 
 volumes:
   pos_pgdata:
   pos_uploads:
+  pos_costing_photos:
