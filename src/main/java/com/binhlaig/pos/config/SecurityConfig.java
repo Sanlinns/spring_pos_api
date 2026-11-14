@@ -218,6 +218,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST,
                                 "/api/auth/login",
                                 "/api/auth/refresh",
+                                "/api/auth/refresh/idempotent",
                                 "/api/auth/staff/login",
                                 "/api/auth/forgot-password",
                                 "/api/auth/reset-password",

@@ -142,11 +142,21 @@ public class AuthController {
         return result.response();
     }
 
+    // Separate endpoint prevents an old worker from consuming retryable rotations.
+    @PostMapping("/refresh/idempotent")
+    public AuthResponse refreshIdempotent(jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) {
+        response.setHeader("X-Refresh-Contract", "database-idempotency-v1");
+        String requestId = request.getHeader("X-Refresh-Request-ID");
+        if (requestId == null || !requestId.matches("[a-f0-9]{64}"))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Refresh request identifier required");
+        return refresh(request, response);
+    }
+
     @PostMapping("/refresh")
     public AuthResponse refresh(jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) {
         cookies.requireOrigin(request);
         try {
-            var result = service.refresh(cookies.read(request), metadataResolver.resolve(request));
+            var result = service.refresh(cookies.read(request), metadataResolver.resolve(request), request.getHeader("X-Refresh-Request-ID"));
             cookies.write(response, result.refreshToken(), result.sessionExpiresAt());
             return result.response();
         } catch (com.binhlaig.pos.auth.session.SessionService.InvalidRefresh ex) {

@@ -62,8 +62,15 @@ public class SessionStore {
                 s.createdAt(), s.expiresAt(), s.lastSeenAt(), s.ipAddress(), s.countryCode(), s.region(), s.city(), s.userAgent(), s.latitude(), s.longitude(), s.locationAccuracy(), s.country(),
                 s.district(), s.locationSource(), s.locationUpdatedAt(), s.networkRegion(), s.networkCity());
     }
-    public void rotate(Session s, String nextHash, ClientMetadata metadata) {
-        jdbc.update("insert into consumed_refresh_tokens(token_hash,session_id,consumed_at) values (?,?,?)", s.hash(), s.id(), OffsetDateTime.now(java.time.ZoneOffset.UTC));
+    public boolean sameRefreshRequest(String tokenHash, String requestHash) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from consumed_refresh_tokens where token_hash=? and request_hash=?)", Boolean.class, tokenHash, requestHash));
+    }
+    public String retryCredential(UUID sid) {
+        return jdbc.queryForObject("select retry_credential from login_sessions where id=?", String.class, sid);
+    }
+    public void rotate(Session s, String nextHash, ClientMetadata metadata, String requestHash, String encryptedCredential) {
+        jdbc.update("insert into consumed_refresh_tokens(token_hash,session_id,consumed_at,request_hash) values (?,?,?,?)", s.hash(), s.id(), OffsetDateTime.now(java.time.ZoneOffset.UTC), requestHash);
+        jdbc.update("update login_sessions set retry_credential=? where id=?", encryptedCredential, s.id());
         jdbc.update("update login_sessions set refresh_token_hash=?, last_seen_at=?, ip_address=coalesce(?,ip_address), country_code=coalesce(?,country_code), network_region=coalesce(?,network_region), network_city=coalesce(?,network_city), user_agent=coalesce(?,user_agent) where id=?",
                 nextHash, OffsetDateTime.now(java.time.ZoneOffset.UTC), metadata.ipAddress(), metadata.countryCode(), metadata.region(), metadata.city(), metadata.userAgent(), s.id());
         if (!"GPS".equals(s.locationSource()) && !"NONE".equals(SessionService.networkSource(metadata))) {

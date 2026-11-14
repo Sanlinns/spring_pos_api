@@ -32,6 +32,30 @@ public class SessionService {
     private final ReverseGeocodingService geocoding;
     @Value("${app.session.refresh-ttl-seconds:64800}")
     private long ttlSeconds;
+    @Value("${app.jwt.secret}")
+    private String retryEncryptionSecret;
+
+    // Domain-separated AES-GCM key; ciphertext is bound to its device session.
+    private String cryptCredential(String value, UUID sid, boolean encrypt) {
+        try {
+            byte[] key = MessageDigest.getInstance("SHA-256").digest(
+                    ("pos-refresh-retry-v1:" + retryEncryptionSecret).getBytes(StandardCharsets.UTF_8));
+            var cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            byte[] bytes = encrypt ? new byte[12] : Base64.getDecoder().decode(value);
+            if (encrypt) RANDOM.nextBytes(bytes);
+            byte[] iv = Arrays.copyOf(bytes, 12);
+            cipher.init(encrypt ? javax.crypto.Cipher.ENCRYPT_MODE : javax.crypto.Cipher.DECRYPT_MODE,
+                    new javax.crypto.spec.SecretKeySpec(key, "AES"), new javax.crypto.spec.GCMParameterSpec(128, iv));
+            cipher.updateAAD(sid.toString().getBytes(StandardCharsets.UTF_8));
+            if (!encrypt) return new String(cipher.doFinal(Arrays.copyOfRange(bytes, 12, bytes.length)), StandardCharsets.UTF_8);
+            byte[] encrypted = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
+            byte[] result = Arrays.copyOf(iv, iv.length + encrypted.length);
+            System.arraycopy(encrypted, 0, result, iv.length, encrypted.length);
+            return Base64.getEncoder().encodeToString(result);
+        } catch (java.security.GeneralSecurityException | IllegalArgumentException ex) {
+            throw new IllegalStateException("Refresh retry credential unavailable");
+        }
+    }
     private static final SecureRandom RANDOM = new SecureRandom();
 
     // Internal only: never serialize this result or log bearer credentials.
@@ -104,6 +128,14 @@ public class SessionService {
 
     @Transactional(noRollbackFor = RefreshReplay.class)
     public Issued refresh(String raw, ClientMetadata metadata) {
+        return refresh(raw, metadata, null);
+    }
+
+    @Transactional(noRollbackFor = RefreshReplay.class)
+    public Issued refresh(String raw, ClientMetadata metadata, String requestId) {
+        if (requestId != null && !requestId.matches("[a-f0-9]{64}"))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid refresh request identifier");
+        String retryHash = requestId == null ? null : hash(requestId);
         if (raw == null || raw.length() > 256 || raw.isBlank()) throw new InvalidRefresh();
         String hash = hash(raw);
         var snapshot = store.byHash(hash).or(() -> store.consumed(hash)).orElseThrow(InvalidRefresh::new);
@@ -114,18 +146,26 @@ public class SessionService {
         lockAccount(account);
         store.lockShop(snapshot.shopId());
         var session = store.find(snapshot.id()).orElseThrow(InvalidRefresh::new);
-        if (!session.hash().equals(hash)) {
-            // This exception must NOT roll back replay revocation.
+        if (!session.active()) throw new InvalidRefresh();
+        boolean retry = !session.hash().equals(hash);
+        if (retry && (retryHash == null || !store.sameRefreshRequest(hash, retryHash))) {
+            // A bearer credential without the original server-held retry identifier is still replay.
             store.revoke(session.id(), "REFRESH_REPLAY");
             throw new RefreshReplay();
         }
-        if (!session.active()) throw new InvalidRefresh();
         if (account instanceof User u && (!Objects.equals(u.getShopId(), session.shopId()) || u.getRole() == null)) throw new InvalidRefresh();
         if (account instanceof Staff s && (!Objects.equals(s.getShopId(), session.shopId()) || "inactive".equalsIgnoreCase(s.getStatus() == null ? "" : s.getStatus().trim()))) throw new InvalidRefresh();
         try { plans.assertShopCanUsePos(session.shopId()); }
         catch (IllegalArgumentException | ResponseStatusException ex) { throw new InvalidRefresh(); }
+        if (retry) {
+            // Return the CURRENT successor even for an old server cookie. Do not rotate
+            // again, extend absolute expiry, or bypass live account/shop/revocation checks.
+            String current = cryptCredential(store.retryCredential(session.id()), session.id(), false);
+            if (!hash(current).equals(session.hash())) throw new IllegalStateException("Invalid retry state");
+            return new Issued(session, current);
+        }
         String next = randomToken();
-        store.rotate(session, hash(next), metadata);
+        store.rotate(session, hash(next), metadata, retryHash, cryptCredential(next, session.id(), true));
         return new Issued(store.find(session.id()).orElseThrow(InvalidRefresh::new), next);
     }
 

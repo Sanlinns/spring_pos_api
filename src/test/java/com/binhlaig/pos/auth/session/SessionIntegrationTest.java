@@ -115,6 +115,10 @@ class SessionIntegrationTest {
             assertThat(jdbc.queryForObject("select created_by_user_id from " + table + " where created_by_username='legacy-owner'",Long.class)).isEqualTo(777L);
             assertThat(jdbc.queryForObject("select count(*) from " + table + " where created_by_staff_id is not null",Long.class)).isZero();
         }
+        try (var connection = dataSource.getConnection()) {
+            org.springframework.jdbc.datasource.init.ScriptUtils.executeSqlScript(connection,
+                    new org.springframework.core.io.ClassPathResource("db/migration/V56__refresh_request_idempotency.sql"));
+        } catch (java.sql.SQLException ex) { throw new IllegalStateException(ex); }
         jdbc.execute("alter table shops alter column created_at set default now()");
         jdbc.execute("alter table subscription_plans alter column created_at set default now()");
         jdbc.execute("alter table password_reset_tokens alter column created_at set default now()");
@@ -403,6 +407,74 @@ class SessionIntegrationTest {
     @Test void superAdminFlowDoesNotRequireSessionId() throws Exception {
         Long id = jdbc.queryForObject("insert into admin_users(username,password_hash,role,active) values ('root','unused','SUPER_ADMIN',true) returning id",Long.class);
         assertAccess(jwt.generateAdminToken(id,"root","SUPER_ADMIN"), "/api/admin/session-test", 200);
+    }
+
+    @Test void idempotentEndpointPreservesOriginCookiesExpiryAndRollbackRecovery() throws Exception {
+        var initial = login(DEVICE);
+        String request = "d".repeat(64);
+        var cookie = new Cookie(SessionCookies.NAME, initial.refreshToken());
+        mvc.perform(post("/api/auth/refresh/idempotent").cookie(cookie).header("Origin", "https://evil.example").header("X-Refresh-Request-ID", request))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/auth/refresh/idempotent").cookie(cookie).header("Origin", "http://localhost:3000"))
+                .andExpect(status().isBadRequest());
+        // A failure before transaction commit leaves the original credential usable.
+        assertThatThrownBy(() -> new TransactionTemplate(transactions).execute(status -> {
+            sessions.refresh(initial.refreshToken(), ClientMetadata.EMPTY, request);
+            throw new IllegalStateException("simulated response construction failure");
+        })).isInstanceOf(IllegalStateException.class);
+        var result = mvc.perform(post("/api/auth/refresh/idempotent").cookie(cookie).header("Origin", "http://localhost:3000").header("X-Refresh-Request-ID", request))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.refreshToken").doesNotExist()).andReturn();
+        var rotatedCookie = result.getResponse().getCookie(SessionCookies.NAME);
+        assertThat(rotatedCookie).isNotNull();
+        assertThat(rotatedCookie.isHttpOnly()).isTrue();
+        assertThat(rotatedCookie.getPath()).isEqualTo("/api/auth");
+        String access = new com.fasterxml.jackson.databind.ObjectMapper().readTree(result.getResponse().getContentAsString()).get("token").asText();
+        // Decode payload for lifetime assertions only; authorization is exercised above.
+        var payload = new com.fasterxml.jackson.databind.ObjectMapper().readTree(Base64.getUrlDecoder().decode(access.split("\\.")[1]));
+        assertThat(payload.get("exp").asLong() - payload.get("iat").asLong()).isEqualTo(900);
+        mvc.perform(post("/api/auth/refresh/idempotent").cookie(cookie).header("Origin", "http://localhost:3000").header("X-Refresh-Request-ID", request))
+                .andExpect(status().isOk()).andExpect(cookie().value(SessionCookies.NAME, rotatedCookie.getValue()));
+        jdbc.update("update login_sessions set expires_at=? where id=?", OffsetDateTime.now().minusSeconds(1), UUID.fromString(jwt.extractSessionId(access)));
+        mvc.perform(post("/api/auth/refresh/idempotent").cookie(cookie).header("Origin", "http://localhost:3000").header("X-Refresh-Request-ID", request))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test void idempotentRefreshSurvivesLostResponsesConcurrencyAndStaleCookies() throws Exception {
+        var initial = login(DEVICE);
+        String request = "a".repeat(64);
+        var pool = Executors.newFixedThreadPool(4);
+        try {
+            var start = new CountDownLatch(1);
+            var futures = new ArrayList<Future<AuthService.LoginResult>>();
+            for (int i = 0; i < 4; i++) futures.add(pool.submit(() -> {
+                start.await(); return auth.refresh(initial.refreshToken(), ClientMetadata.EMPTY, request);
+            }));
+            start.countDown();
+            var first = futures.getFirst().get(20, TimeUnit.SECONDS);
+            for (var future : futures) assertThat(future.get(20, TimeUnit.SECONDS).refreshToken()).isEqualTo(first.refreshToken());
+            assertThat(first.sessionExpiresAt()).isCloseTo(initial.sessionExpiresAt(), org.assertj.core.api.Assertions.within(1, java.time.temporal.ChronoUnit.MICROS));
+            assertAccess(first.response().getToken(), "/api/owner/session-test", 200);
+            var next = auth.refresh(first.refreshToken(), ClientMetadata.EMPTY, "b".repeat(64));
+            var stale = auth.refresh(initial.refreshToken(), ClientMetadata.EMPTY, request);
+            assertThat(stale.refreshToken()).isEqualTo(next.refreshToken());
+            assertThat(store.find(UUID.fromString(jwt.extractSessionId(stale.response().getToken()))).orElseThrow().active()).isTrue();
+            assertThat(jdbc.queryForObject("select retry_credential from login_sessions where id=?", String.class,
+                    UUID.fromString(jwt.extractSessionId(stale.response().getToken())))).doesNotContain(next.refreshToken());
+            sessions.revokeDevice(stale.response().getToken(), 10L, DEVICE);
+            assertThatThrownBy(() -> auth.refresh(initial.refreshToken(), ClientMetadata.EMPTY, request)).isInstanceOf(SessionService.InvalidRefresh.class);
+            assertAccess(stale.response().getToken(), "/api/owner/session-test", 401);
+        } finally { pool.shutdownNow(); }
+    }
+
+    @Test void retryIdentifierDoesNotPermitReplayOrCrossAccountRecovery() throws Exception {
+        var initial = staffLogin(DEVICE);
+        var rotated = auth.refresh(initial.refreshToken(), ClientMetadata.EMPTY, "a".repeat(64));
+        var retry = auth.refresh(initial.refreshToken(), ClientMetadata.EMPTY, "a".repeat(64));
+        assertThat(jwt.extractTokenType(retry.response().getToken())).isEqualTo("STAFF");
+        assertThat(jwt.extractAccountId(retry.response().getToken())).isEqualTo(employee.getId());
+        assertAccess(retry.response().getToken(), "/api/owner/session-test", 403);
+        assertThatThrownBy(() -> auth.refresh(initial.refreshToken(), ClientMetadata.EMPTY, "b".repeat(64))).isInstanceOf(SessionService.RefreshReplay.class);
+        assertThatThrownBy(() -> auth.refresh(rotated.refreshToken(), ClientMetadata.EMPTY, "c".repeat(64))).isInstanceOf(SessionService.InvalidRefresh.class);
     }
 
     @Test void concurrentRefreshReuseRevokesEvenTheWinningRotation() throws Exception {

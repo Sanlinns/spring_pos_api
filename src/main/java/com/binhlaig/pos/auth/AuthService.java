@@ -328,7 +328,12 @@ public class AuthService {
 
     @Transactional(noRollbackFor = com.binhlaig.pos.auth.session.SessionService.RefreshReplay.class)
     public LoginResult refresh(String rawToken, ClientMetadata metadata) {
-        var issued = sessions.refresh(rawToken, metadata);
+        return refresh(rawToken, metadata, null);
+    }
+
+    @Transactional(noRollbackFor = com.binhlaig.pos.auth.session.SessionService.RefreshReplay.class)
+    public LoginResult refresh(String rawToken, ClientMetadata metadata, String requestId) {
+        var issued = sessions.refresh(rawToken, metadata, requestId);
         var session = issued.session();
         AuthResponse response;
         if ("USER".equals(session.accountType())) {
