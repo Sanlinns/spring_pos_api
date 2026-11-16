@@ -16,3 +16,7 @@ public class FinanceController {
     @GetMapping("/closes/{id}") public Object detail(Authentication a,@PathVariable UUID id){return service.detail(a,id);}
     @ExceptionHandler(FinanceService.Conflict.class) public ResponseEntity<?> conflict(FinanceService.Conflict e){return ResponseEntity.status(409).body(Map.of("code",e.code,"details",e.details));}
 }
+
+
+
+
