@@ -23,12 +23,12 @@ class PosReceiptAvailabilityTest {
                 .thenAnswer(inv -> ((java.util.function.Supplier<?>) inv.getArgument(5)).get());
         PosReceiptService service = new PosReceiptService(
                 receiptRepository, productRepository, mock(PlanLimitService.class),
-                mock(com.binhlaig.pos.factory.stock.FactoryStockService.class), mock(com.binhlaig.pos.modules.product.StockService.class), requests);
+                mock(com.binhlaig.pos.factory.stock.FactoryStockService.class), mock(com.binhlaig.pos.modules.product.StockService.class), requests, mock(PosPriceOverridePolicy.class));
         Product product = Product.builder().id(17L).productName("Coffee")
                 .productQuantityAmount(new BigDecimal("15")).availableForSale(deleted).deletedAt(deleted ? java.time.Instant.now() : null).build();
         when(productRepository.findByIdAndShopIdForUpdate(17L, 10L)).thenReturn(Optional.of(product));
         ReceiptCreateRequest request = ReceiptCreateRequest.builder().staffId("1").paymentMethod("CASH")
-                .items(List.of(ReceiptItemRequest.builder().productId("17").qty(1).build())).build();
+                .items(List.of(ReceiptItemRequest.builder().productId("17").qty(BigDecimal.valueOf(1)).build())).build();
         AuthenticatedUserInfo user = AuthenticatedUserInfo.builder().shopId(10L).build();
 
         assertThatThrownBy(() -> service.createReceipt(request, user))

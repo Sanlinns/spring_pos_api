@@ -18,6 +18,24 @@ import java.util.*;
 @Slf4j
 public class GlobalExceptionHandler {
 
+    @ExceptionHandler(com.binhlaig.pos.receipt.service.ReceiptPricingException.class)
+    public ResponseEntity<?> handleReceiptPricing(com.binhlaig.pos.receipt.service.ReceiptPricingException ex, HttpServletRequest request) {
+        var response = error(HttpStatus.valueOf(ex.getStatusCode().value()), ex.getCode(), ex.getReason(), request);
+        response.getBody().put("code", ex.getCode());
+        if (ex.getPermissionReason() != null) response.getBody().put("permissionReason", ex.getPermissionReason());
+        if (ex.getField() != null) {
+            response.getBody().put("field", ex.getField());
+            response.getBody().put("submittedAmount", ex.getSubmittedAmount());
+            response.getBody().put("expectedAmount", ex.getExpectedAmount());
+        }
+        if (isCheckout(request)) {
+            response.getBody().put("checkoutOutcome", ex.isRollbackConfirmed() ? "REJECTED" : "UNKNOWN");
+            response.getBody().put("transactionOutcome", ex.isRollbackConfirmed() ? "ROLLED_BACK" : "UNKNOWN");
+            response.getBody().put("confirmedRejection", ex.isRollbackConfirmed());
+        }
+        return response;
+    }
+
     @ExceptionHandler(FeatureDisabledException.class)
     public ResponseEntity<?> handleFeatureDisabled(FeatureDisabledException ex, HttpServletRequest request) {
         return error(HttpStatus.FORBIDDEN, "FEATURE_DISABLED", "This feature is disabled for your shop plan.", request);
@@ -32,6 +50,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler({PessimisticLockingFailureException.class, ObjectOptimisticLockingFailureException.class})
     public ResponseEntity<?> handleConcurrentUpdate(Exception ex, HttpServletRequest request) {
+        if (isCheckout(request)) return uncertainCheckout(HttpStatus.CONFLICT, "CONCURRENT_UPDATE", request);
         return error(HttpStatus.CONFLICT, "CONCURRENT_UPDATE",
                 "The order changed concurrently; refresh it before retrying", request);
     }
@@ -54,6 +73,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(RuntimeException.class)
     public ResponseEntity<?> handleRuntime(RuntimeException ex, HttpServletRequest request) {
         log.warn("Request failed: path={}", request.getRequestURI(), ex);
+        if (isCheckout(request)) return uncertainCheckout(HttpStatus.SERVICE_UNAVAILABLE, "CHECKOUT_OUTCOME_UNKNOWN", request);
         return error(HttpStatus.BAD_REQUEST, "BAD_REQUEST", safeMessage(ex), request);
     }
 
@@ -67,6 +87,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<?> handleAny(Exception ex, HttpServletRequest request) {
         log.error("Unhandled request failure: path={}", request.getRequestURI(), ex);
+        if (isCheckout(request)) return uncertainCheckout(HttpStatus.SERVICE_UNAVAILABLE, "CHECKOUT_OUTCOME_UNKNOWN", request);
         return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_SERVER_ERROR", "Unexpected server error", request);
     }
 
@@ -82,5 +103,19 @@ public class GlobalExceptionHandler {
     private String safeMessage(Exception ex) {
         String message = ex.getMessage();
         return message == null || message.isBlank() ? "Request failed" : message;
+    }
+
+    private boolean isCheckout(HttpServletRequest request) {
+        return "POST".equalsIgnoreCase(request.getMethod())
+                && (request.getContextPath() + "/api/pos/receipts").equals(request.getRequestURI());
+    }
+
+    private ResponseEntity<?> uncertainCheckout(HttpStatus status, String code, HttpServletRequest request) {
+        var response = error(status, code,
+                "Checkout outcome could not be confirmed. Retry with the same requestId and unchanged payload.", request);
+        response.getBody().put("code", code);
+        response.getBody().put("checkoutOutcome", "UNKNOWN");
+        response.getBody().put("transactionOutcome", "UNKNOWN");
+        return response;
     }
 }

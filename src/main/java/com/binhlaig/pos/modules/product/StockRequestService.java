@@ -47,12 +47,18 @@ public class StockRequestService {
         entityManager.createNativeQuery("select 1 from pg_advisory_xact_lock(hashtextextended(:key, 0))")
                 .setParameter("key", "stock-request:" + shopId + ":" + requestId).getSingleResult();
         try {
-            String fingerprint = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(mapper.writeValueAsString(payload).getBytes(StandardCharsets.UTF_8)));
+            String json = mapper.writeValueAsString(payload);
+            String legacyFingerprint = fingerprint(json);
+            // POS money and quantity spelling (7500 vs 7500.00) must not change payment identity.
+            // Keep accepting the original raw fingerprint for requests completed before this change.
+            String fingerprint = "POS".equals(channel) ? fingerprint(normalize(mapper.reader()
+                    .with(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                    .readTree(json)).toString()) : legacyFingerprint;
             var existing = repository.findByShopIdAndRequestKey(shopId, requestId);
             if (existing.isPresent()) {
                 StockRequest old = existing.get();
-                if (!old.getChannel().equals(channel) || !old.getFingerprint().equals(fingerprint)) {
+                if (!old.getChannel().equals(channel) || (!old.getFingerprint().equals(fingerprint)
+                        && !old.getFingerprint().equals(legacyFingerprint))) {
                     throw new ResponseStatusException(HttpStatus.CONFLICT,
                             "requestId already used for a different operation or payload");
                 }
@@ -70,5 +76,25 @@ public class StockRequestService {
         } catch (JsonProcessingException | NoSuchAlgorithmException e) {
             throw new IllegalStateException("Unable to encode stock request", e);
         }
+    }
+
+    private static String fingerprint(String json) throws NoSuchAlgorithmException {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(json.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static com.fasterxml.jackson.databind.JsonNode normalize(com.fasterxml.jackson.databind.JsonNode node) {
+        if (node.isNumber()) return com.fasterxml.jackson.databind.node.DecimalNode.valueOf(node.decimalValue().stripTrailingZeros());
+        if (node.isArray()) {
+            var array = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+            node.forEach(value -> array.add(normalize(value)));
+            return array;
+        }
+        if (node.isObject()) {
+            var object = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+            var names = new java.util.TreeSet<String>(); node.fieldNames().forEachRemaining(names::add);
+            names.forEach(name -> object.set(name, normalize(node.get(name))));
+            return object;
+        }
+        return node;
     }
 }

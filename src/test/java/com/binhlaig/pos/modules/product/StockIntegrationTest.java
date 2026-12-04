@@ -49,7 +49,8 @@ class StockIntegrationTest {
     @EntityScan("com.binhlaig.pos")
     @EnableJpaRepositories(basePackageClasses = {ProductRepository.class, PosReceiptRepository.class, RestaurantPaymentRepository.class})
     @Import({StockService.class, StockRequestService.class, ProductService.class,
-            PosReceiptService.class, RestaurantPaymentService.class})
+            PosReceiptService.class, com.binhlaig.pos.receipt.service.PosPriceOverridePolicy.class,
+            com.binhlaig.pos.receipt.service.PosPriceOverridePermissionService.class, RestaurantPaymentService.class})
     static class Config {}
     @org.springframework.test.context.bean.override.mockito.MockitoBean com.binhlaig.pos.factory.stock.FactoryStockService factoryStock;
 
@@ -76,10 +77,14 @@ class StockIntegrationTest {
     @MockitoBean com.binhlaig.pos.auth.AccountContextService accounts;
     @MockitoBean RestaurantAuthContext restaurantAuth;
     @MockitoBean RestaurantTableRepository tables;
+    @MockitoBean com.binhlaig.pos.shopfeature.ShopFeatureService features;
+    @Autowired com.binhlaig.pos.receipt.service.PosPriceOverridePermissionService overridePermissions;
 
     @BeforeEach void login() {
+        jdbc.execute("CREATE TABLE IF NOT EXISTS pos_price_override_permissions(shop_id BIGINT NOT NULL,staff_id BIGINT,user_id BIGINT,allowed BOOLEAN NOT NULL,granted_by_user_id BIGINT NOT NULL,updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),UNIQUE(shop_id,staff_id),UNIQUE(shop_id,user_id))");
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken("stock-test", "n/a"));
         when(accounts.resolve(org.mockito.ArgumentMatchers.any())).thenReturn(context(10L));
+        when(accounts.requireOwner(org.mockito.ArgumentMatchers.any())).thenReturn(context(10L));
         when(restaurantAuth.fromAuthorizationHeader("test")).thenReturn(new RestaurantSession(10L, "TEST"));
     }
     @AfterEach void logout() { SecurityContextHolder.clearContext(); }
@@ -97,7 +102,7 @@ class StockIntegrationTest {
     }
     private ReceiptCreateRequest sale(Product p, int qty) {
         return ReceiptCreateRequest.builder().requestId(UUID.randomUUID().toString()).staffId("test")
-                .paymentMethod("CASH").items(List.of(ReceiptItemRequest.builder().productId(p.getId().toString()).qty(qty).build())).build();
+                .paymentMethod("CASH").items(List.of(ReceiptItemRequest.builder().productId(p.getId().toString()).qty(BigDecimal.valueOf(qty)).build())).build();
     }
     private ReceiptResponse checkout(ReceiptCreateRequest request) {
         return pos.createReceipt(request, AuthenticatedUserInfo.builder().shopId(10L).build());
@@ -206,7 +211,7 @@ class StockIntegrationTest {
         assertThat(corrected.remainingStock()).isEqualByComparingTo("118");
         assertThat(corrected.stockCorrection()).isEqualByComparingTo("-2");
         assertThat(movements.findAll().stream().filter(m -> m.getProductId().equals(p.getId())).count()).isEqualTo(4);
-        request.getItems().getFirst().setQty(31);
+        request.getItems().getFirst().setQty(BigDecimal.valueOf(31));
         assertThatThrownBy(() -> checkout(request)).hasMessageContaining("409");
     }
 
@@ -214,9 +219,9 @@ class StockIntegrationTest {
         Product first = create("10");
         Product second = create("1");
         ReceiptCreateRequest request = sale(first, 3);
-        request.setItems(List.of(request.getItems().getFirst(), ReceiptItemRequest.builder().productId(second.getId().toString()).qty(2).build()));
+        request.setItems(List.of(request.getItems().getFirst(), ReceiptItemRequest.builder().productId(second.getId().toString()).qty(BigDecimal.valueOf(2)).build()));
         long receiptCount = receipts.count();
-        assertThatThrownBy(() -> checkout(request)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> checkout(request)).isInstanceOf(com.binhlaig.pos.receipt.service.ReceiptPricingException.class);
         assertThat(products.findById(first.getId()).orElseThrow().getProductQuantityAmount()).isEqualByComparingTo("10");
         assertThat(products.findById(first.getId()).orElseThrow().getSoldQuantity()).isZero();
         assertThat(movements.findAll().stream().filter(m -> m.getProductId().equals(first.getId())).count()).isEqualTo(1);
@@ -243,7 +248,7 @@ class StockIntegrationTest {
         Product p = create("5");
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
             CountDownLatch go = new CountDownLatch(1);
-            Callable<Boolean> task = () -> { go.await(); try { checkout(sale(p, 4)); return true; } catch (IllegalArgumentException e) { return false; } };
+            Callable<Boolean> task = () -> { go.await(); try { checkout(sale(p, 4)); return true; } catch (com.binhlaig.pos.receipt.service.ReceiptPricingException e) { return false; } };
             Future<Boolean> a = executor.submit(task), b = executor.submit(task);
             go.countDown();
             assertThat(List.of(a.get(20, TimeUnit.SECONDS), b.get(20, TimeUnit.SECONDS))).containsExactlyInAnyOrder(true, false);
@@ -312,8 +317,214 @@ class StockIntegrationTest {
         restaurant.createPayment(request, "test");
         assertThat(products.findById(p.getId()).orElseThrow().getProductQuantityAmount()).isEqualByComparingTo("3");
     }
+    private Product weightProduct(String stockAmount) {
+        Product p = create(stockAmount);
+        return new TransactionTemplate(transactions).execute(tx -> {
+            Product locked = products.findByIdAndShopIdForUpdate(p.getId(),10L).orElseThrow();
+            locked.setUnit("ပိဿာ"); locked.setProductPrice(new BigDecimal("8000"));
+            return products.saveAndFlush(locked);
+        });
+    }
+    private ReceiptCreateRequest weightSale(Product p, String amount) {
+        var r = sale(p,1); r.getItems().getFirst().setQty(new BigDecimal(amount)); return r;
+    }
+    @Test void fractionalCheckoutReplaysAcrossScaleAndPersistsExactLedgerAndReceipt() {
+        Product p = weightProduct("25.50"); var r = weightSale(p,"0.25");
+        var first = checkout(r); r.getItems().getFirst().setQty(new BigDecimal("0.2500"));
+        assertThat(checkout(r).getId()).isEqualTo(first.getId());
+        assertThat(first.getGrandTotal()).isEqualByComparingTo("2000");
+        var saved = products.findById(p.getId()).orElseThrow();
+        assertThat(saved.getProductQuantityAmount()).isEqualByComparingTo("25.25");
+        assertThat(saved.getSoldQuantity()).isEqualByComparingTo("0.25");
+        assertThat(pos.getReceiptByNo(first.getReceiptNo(),AuthenticatedUserInfo.builder().shopId(10L).build())
+                .getItems().getFirst().getQty()).isEqualByComparingTo("0.25");
+        var sales = movements.findAll().stream().filter(m -> m.getProductId().equals(p.getId()) && m.getOperation().equals("SALE")).toList();
+        assertThat(sales).hasSize(1); assertThat(sales.getFirst().getQuantityDelta()).isEqualByComparingTo("-0.25");
+        r.getItems().getFirst().setQty(new BigDecimal("0.50"));
+        assertThatThrownBy(() -> checkout(r)).hasMessageContaining("409");
+    }
+    @Test void fractionalConcurrentSalesCannotOversell() throws Exception {
+        Product p = weightProduct("0.30");
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            CountDownLatch go = new CountDownLatch(1);
+            Callable<Boolean> task = () -> { go.await(); try { checkout(weightSale(p,"0.25")); return true; } catch (com.binhlaig.pos.receipt.service.ReceiptPricingException e) { return false; } };
+            var a = executor.submit(task); var b = executor.submit(task); go.countDown();
+            assertThat(List.of(a.get(20,TimeUnit.SECONDS),b.get(20,TimeUnit.SECONDS))).containsExactlyInAnyOrder(true,false);
+        }
+        assertThat(products.findById(p.getId()).orElseThrow().getProductQuantityAmount()).isEqualByComparingTo("0.05");
+    }
+    @Test void invalidGrandTotalRollsBackDecimalLedgerAndAllowsCorrectedRetry() {
+        Product p = weightProduct("25.50"); var r = weightSale(p,"0.25"); r.setGrandTotal(BigDecimal.ONE);
+        assertThatThrownBy(() -> checkout(r)).hasMessageContaining("grandTotal");
+        assertThat(products.findById(p.getId()).orElseThrow().getProductQuantityAmount()).isEqualByComparingTo("25.50");
+        assertThat(requests.findByShopIdAndRequestKey(10L,r.getRequestId())).isEmpty();
+        assertThat(movements.findAll().stream().filter(m -> m.getProductId().equals(p.getId())).count()).isEqualTo(1);
+        r.setGrandTotal(new BigDecimal("2000")); assertThat(checkout(r).getGrandTotal()).isEqualByComparingTo("2000");
+    }
+    private ReceiptCreateRequest customSale(Product p) {
+        var r = weightSale(p,"0.25"); r.getItems().getFirst().setPrice(new BigDecimal("7500"));
+        r.setSubtotal(new BigDecimal("1875")); r.setGrandTotal(new BigDecimal("1875"));
+        r.setCashGiven(new BigDecimal("2000")); r.setChangeAmount(new BigDecimal("125")); return r;
+    }
+    @Test void customSaleNormalizesRetryPricesAndPreservesHistoricalPricesAfterCatalogEdit() {
+        Product p = weightProduct("0.25"); var r = customSale(p); var first = checkout(r);
+        assertThat(first.getGrandTotal()).isEqualByComparingTo("1875");
+        assertThat(products.findById(p.getId()).orElseThrow().getProductPrice()).isEqualByComparingTo("8000");
+        r.getItems().getFirst().setPrice(new BigDecimal("7500.00")); r.setGrandTotal(new BigDecimal("1875.00"));
+        assertThat(checkout(r).getId()).isEqualTo(first.getId());
+        new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            var locked = products.findByIdAndShopIdForUpdate(p.getId(),10L).orElseThrow(); locked.setProductPrice(new BigDecimal("9000")); products.saveAndFlush(locked);
+        });
+        var history = pos.getReceiptByNo(first.getReceiptNo(),AuthenticatedUserInfo.builder().shopId(10L).build());
+        assertThat(history.getGrandTotal()).isEqualByComparingTo("1875"); assertThat(history.getChangeAmount()).isEqualByComparingTo("125");
+        var line = history.getItems().getFirst(); assertThat(line.getPrice()).isEqualByComparingTo("7500");
+        assertThat(line.getOriginalUnitPrice()).isEqualByComparingTo("8000"); assertThat(line.getPriceOverridden()).isTrue();
+        assertThat(line.getPriceOverrideUserId()).isEqualTo(1L); assertThat(line.getPriceOverriddenAt()).isNotNull();
+        assertThat(checkout(r).getId()).isEqualTo(first.getId());
+        r.getItems().getFirst().setPrice(new BigDecimal("7600"));
+        assertThatThrownBy(() -> checkout(r)).hasMessageContaining("409");
+        assertThat(products.findById(p.getId()).orElseThrow().getProductQuantityAmount()).isZero();
+        assertThat(movements.findAll().stream().filter(m -> m.getProductId().equals(p.getId()) && m.getOperation().equals("SALE")).count()).isEqualTo(1);
+    }
+    @Test void legacyFingerprintStillReplaysAfterUpgrade() throws Exception {
+        Product p = create("5"); var r = sale(p,1); var first = checkout(r);
+        String json = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(r);
+        String legacy = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(json.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        jdbc.update("UPDATE stock_requests SET fingerprint=? WHERE shop_id=10 AND request_key=?",legacy,r.getRequestId());
+        assertThat(checkout(r).getId()).isEqualTo(first.getId());
+    }
+    @Test void duplicateProductPricesAndInsufficientTenderRollBackCustomSale() {
+        Product p = weightProduct("25.50"); var r = customSale(p);
+        r.setItems(List.of(r.getItems().getFirst(),ReceiptItemRequest.builder().productId(p.getId().toString()).qty(new BigDecimal("0.25")).price(new BigDecimal("7600")).build()));
+        assertThatThrownBy(() -> checkout(r)).hasMessageContaining("subtotal");
+        assertThat(products.findById(p.getId()).orElseThrow().getProductQuantityAmount()).isEqualByComparingTo("25.50");
+        assertThat(requests.findByShopIdAndRequestKey(10L,r.getRequestId())).isEmpty();
+        r.setItems(List.of(r.getItems().getFirst())); r.setCashGiven(BigDecimal.ONE);
+        assertThatThrownBy(() -> checkout(r)).hasMessageContaining("Insufficient cash");
+        assertThat(products.findById(p.getId()).orElseThrow().getSoldQuantity()).isZero();
+        assertThat(movements.findAll().stream().filter(m -> m.getProductId().equals(p.getId())).count()).isEqualTo(1);
+    }
+    @Test void concurrentCustomCheckoutRetriesCreateOneReceipt() throws Exception {
+        Product p = weightProduct("0.25"); var r = customSale(p);
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            CountDownLatch go = new CountDownLatch(1);
+            Callable<Long> task = () -> { go.await(); return checkout(r).getId(); };
+            var a = executor.submit(task); var b = executor.submit(task); go.countDown();
+            assertThat(a.get(20,TimeUnit.SECONDS)).isEqualTo(b.get(20,TimeUnit.SECONDS));
+        }
+        assertThat(products.findById(p.getId()).orElseThrow().getProductQuantityAmount()).isZero();
+        assertThat(movements.findAll().stream().filter(m -> m.getProductId().equals(p.getId()) && m.getOperation().equals("SALE")).count()).isEqualTo(1);
+    }
+    private ReceiptCreateRequest totalSale(Product p, String total) {
+        var r=weightSale(p,"0.50"); var item=r.getItems().getFirst();
+        item.setPrice(new BigDecimal("4500")); item.setCustomLineTotal(new BigDecimal(total)); item.setLineTotal(new BigDecimal(total));
+        item.setSaleUnit("KYATTHA"); item.setSaleQuantity(new BigDecimal("50")); item.setPriceOverride(true);
+        r.setSubtotal(new BigDecimal(total)); r.setGrandTotal(new BigDecimal(total)); return r;
+    }
+    private Product potato(String amount) {
+        Product p=weightProduct(amount);
+        return new TransactionTemplate(transactions).execute(tx -> {
+            var locked=products.findByIdAndShopIdForUpdate(p.getId(),10L).orElseThrow();
+            locked.setUnit("ပိသာ"); locked.setProductPrice(new BigDecimal("4500")); return products.saveAndFlush(locked);
+        });
+    }
+    @Test void customTotalPersistsExactAuditAndNormalizedRetryDoesNotDeductAgain() {
+        Product p=potato("1.00"); var r=totalSale(p,"5000"); var result=checkout(r);
+        assertThat(result.getGrandTotal()).isEqualByComparingTo("5000");
+        assertThat(products.findById(p.getId()).orElseThrow().getProductPrice()).isEqualByComparingTo("4500");
+        assertThat(products.findById(p.getId()).orElseThrow().getProductQuantityAmount()).isEqualByComparingTo("0.50");
+        var line=pos.getReceiptByNo(result.getReceiptNo(),AuthenticatedUserInfo.builder().shopId(10L).build()).getItems().getFirst();
+        assertThat(line.getQty()).isEqualByComparingTo("0.50"); assertThat(line.getNormalLineTotal()).isEqualByComparingTo("2250");
+        assertThat(line.getCustomLineTotal()).isEqualByComparingTo("5000"); assertThat(line.getLineTotal()).isEqualByComparingTo("5000");
+        assertThat(line.getEffectiveUnitPrice()).isEqualByComparingTo("10000"); assertThat(line.getPriceDifference()).isEqualByComparingTo("2750");
+        assertThat(line.getOriginalUnitPrice()).isEqualByComparingTo("4500"); assertThat(line.getPriceOverrideUserId()).isEqualTo(1L);
+        r.getItems().getFirst().setCustomLineTotal(new BigDecimal("5000.00"));
+        r.getItems().getFirst().setSaleQuantity(new BigDecimal("50.0"));
+        assertThat(checkout(r).getId()).isEqualTo(result.getId());
+        r.getItems().getFirst().setCustomLineTotal(new BigDecimal("5001"));
+        assertThatThrownBy(() -> checkout(r)).hasMessageContaining("409");
+        assertThat(movements.findAll().stream().filter(m -> m.getProductId().equals(p.getId()) && m.getOperation().equals("SALE")).count()).isEqualTo(1);
+    }
+    @Test void differentAuthorizedTotalsOnRepeatedProductLinesPersistAndUseCombinedStock() {
+        Product p=potato("1.00"); var r=totalSale(p,"5000");
+        var second=totalSale(p,"1500").getItems().getFirst(); r.setItems(List.of(r.getItems().getFirst(),second));
+        r.setSubtotal(new BigDecimal("6500")); r.setGrandTotal(new BigDecimal("6500"));
+        var response=checkout(r);
+        var lines=pos.getReceiptByNo(response.getReceiptNo(),AuthenticatedUserInfo.builder().shopId(10L).build()).getItems();
+        assertThat(lines).hasSize(2); assertThat(lines).extracting(ReceiptItemResponse::getLineTotal)
+                .usingComparatorForType(BigDecimal::compareTo,BigDecimal.class).containsExactlyInAnyOrder(new BigDecimal("5000"),new BigDecimal("1500"));
+        assertThat(products.findById(p.getId()).orElseThrow().getProductQuantityAmount()).isZero();
+    }
+    @Test void totalMismatchRollsBackCustomAmountAndCanRetryCorrectedPayload() {
+        Product p=potato("1.00"); var r=totalSale(p,"5000"); r.setGrandTotal(new BigDecimal("2250"));
+        assertThatThrownBy(() -> checkout(r)).isInstanceOfSatisfying(com.binhlaig.pos.receipt.service.ReceiptPricingException.class, error -> {
+            assertThat(error.getCode()).isEqualTo("PRICE_TOTAL_MISMATCH");
+            assertThat(error.getStatusCode().value()).isEqualTo(409);
+            assertThat(error.isRollbackConfirmed()).isTrue();
+            var response=new com.binhlaig.pos.common.GlobalExceptionHandler().handleReceiptPricing(error,
+                    new org.springframework.mock.web.MockHttpServletRequest("POST","/api/pos/receipts"));
+            assertThat(response.getBody().toString()).contains("checkoutOutcome=REJECTED","transactionOutcome=ROLLED_BACK");
+        });
+        assertThat(products.findById(p.getId()).orElseThrow().getProductQuantityAmount()).isEqualByComparingTo("1.00");
+        assertThat(requests.findByShopIdAndRequestKey(10L,r.getRequestId())).isEmpty();
+        assertThat(movements.findAll().stream().filter(m -> m.getProductId().equals(p.getId())).count()).isEqualTo(1);
+        r.setGrandTotal(new BigDecimal("5000")); assertThat(checkout(r).getGrandTotal()).isEqualByComparingTo("5000");
+    }
+    @Test void simultaneousCustomTotalRetriesCommitOneSale() throws Exception {
+        Product p=potato("0.50"); var r=totalSale(p,"5000");
+        try(ExecutorService pool=Executors.newFixedThreadPool(2)) {
+            CountDownLatch go=new CountDownLatch(1); Callable<Long> task=()->{go.await();return checkout(r).getId();};
+            var a=pool.submit(task);var b=pool.submit(task);go.countDown();
+            assertThat(a.get(20,TimeUnit.SECONDS)).isEqualTo(b.get(20,TimeUnit.SECONDS));
+        }
+        assertThat(products.findById(p.getId()).orElseThrow().getProductQuantityAmount()).isZero();
+        assertThat(movements.findAll().stream().filter(m -> m.getProductId().equals(p.getId()) && m.getOperation().equals("SALE")).count()).isEqualTo(1);
+    }
+    @Test void ownerGrantAndRevokeControlStaffPriceOverrides() {
+        Long staffId=jdbc.queryForObject("INSERT INTO staff(full_name,email,shop_id,shop_code,role) VALUES('Manager',?,10,'TEST','MANAGER') RETURNING id",Long.class,UUID.randomUUID()+"@test.invalid");
+        Product p=potato("1.00");var r=totalSale(p,"5000");
+        var principal=new com.binhlaig.pos.auth.AccountPrincipal(com.binhlaig.pos.auth.AccountPrincipal.AccountType.STAFF,staffId,10L,UUID.randomUUID());
+        when(accounts.resolve(any())).thenReturn(new com.binhlaig.pos.auth.AccountContextService.Context(principal,context(10L).shop(),null,"Manager","STAFF"));
+        assertThatThrownBy(()->checkout(r)).isInstanceOfSatisfying(com.binhlaig.pos.receipt.service.ReceiptPricingException.class,error -> {
+            assertThat(error.getStatusCode().value()).isEqualTo(403);
+            assertThat(error.isRollbackConfirmed()).isTrue();
+            assertThat(error.getPermissionReason()).isEqualTo("ACCOUNT_GRANT_REQUIRED");
+            var response=new com.binhlaig.pos.common.GlobalExceptionHandler().handleReceiptPricing(error,
+                    new org.springframework.mock.web.MockHttpServletRequest("POST","/api/pos/receipts"));
+            assertThat(response.getBody().toString()).contains("confirmedRejection=true","transactionOutcome=ROLLED_BACK");
+        });
+        overridePermissions.set(null,staffId,true); var first=checkout(r);
+        assertThat(pos.getReceiptByNo(first.getReceiptNo(),AuthenticatedUserInfo.builder().shopId(10L).build()).getItems().getFirst().getPriceOverrideStaffId()).isEqualTo(staffId);
+        overridePermissions.set(null,staffId,false);
+        assertThat(checkout(r).getId()).isEqualTo(first.getId());
+        var denied=totalSale(p,"5000"); assertThatThrownBy(()->checkout(denied)).hasMessageContaining("403");
+        assertThatThrownBy(()->overridePermissions.set(null,staffId+100000,true)).hasMessageContaining("not found in this shop");
+    }
+    @Test void cashierUserGrantIsLiveWithoutTokenRefreshAndDoesNotAuthorizeSameIdStaff() {
+        Long userId=jdbc.queryForObject("INSERT INTO users(username,password_hash,roles,shop_id,business_type) VALUES(?,'test-only','CASHIER',10,'SUPERMARKET') RETURNING id",Long.class,UUID.randomUUID().toString());
+        Product p=potato("1.00");var r=totalSale(p,"5000");
+        var principal=new com.binhlaig.pos.auth.AccountPrincipal(com.binhlaig.pos.auth.AccountPrincipal.AccountType.USER,userId,10L,UUID.randomUUID());
+        var cashier=new com.binhlaig.pos.auth.AccountContextService.Context(principal,context(10L).shop(),"cashier","Cashier","CASHIER");
+        when(accounts.resolve(any())).thenReturn(cashier);
+        assertThatThrownBy(()->checkout(r)).hasMessageContaining("403");
+        overridePermissions.setUser(null,userId,true);
+        var receipt=checkout(r);
+        assertThat(receipt.getGrandTotal()).isEqualByComparingTo("5000");
+        var audit=pos.getReceiptByNo(receipt.getReceiptNo(),AuthenticatedUserInfo.builder().shopId(10L).build()).getItems().getFirst();
+        assertThat(audit.getPriceOverrideUserId()).isEqualTo(userId);
+        assertThat(products.findById(p.getId()).orElseThrow().getProductQuantityAmount()).isEqualByComparingTo("0.50");
+        var staffPrincipal=new com.binhlaig.pos.auth.AccountPrincipal(com.binhlaig.pos.auth.AccountPrincipal.AccountType.STAFF,userId,10L,UUID.randomUUID());
+        when(accounts.resolve(any())).thenReturn(new com.binhlaig.pos.auth.AccountContextService.Context(staffPrincipal,context(10L).shop(),null,"Different staff","STAFF"));
+        assertThatThrownBy(()->checkout(totalSale(p,"5000"))).hasMessageContaining("403");
+        when(accounts.resolve(any())).thenReturn(cashier);
+        overridePermissions.setUser(null,userId,false);
+        assertThat(checkout(r).getId()).isEqualTo(receipt.getId());
+        assertThatThrownBy(()->checkout(totalSale(p,"5000"))).hasMessageContaining("403");
+        assertThat(movements.findAll().stream().filter(m->m.getProductId().equals(p.getId())&&m.getOperation().equals("SALE")).count()).isEqualTo(1);
+    }
     private com.binhlaig.pos.auth.AccountContextService.Context context(Long shopId) {
         return new com.binhlaig.pos.auth.AccountContextService.Context(
                 new com.binhlaig.pos.auth.AccountPrincipal(com.binhlaig.pos.auth.AccountPrincipal.AccountType.USER,1L,shopId,java.util.UUID.randomUUID()),
-                com.binhlaig.pos.admin.Shop.builder().id(shopId).shopCode("TEST").build(),"stock-test","stock-test","ADMIN");
+                com.binhlaig.pos.admin.Shop.builder().id(shopId).shopCode("TEST").businessType("SUPERMARKET").build(),"stock-test","stock-test","ADMIN");
     }}

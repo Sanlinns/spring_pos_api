@@ -51,10 +51,22 @@ class FactoryCheckoutSpringPostgresTest {
  @EnableAutoConfiguration(exclude=org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration.class)
  @EntityScan(basePackageClasses={Product.class,PosReceipt.class,CostingSheet.class,RestaurantOrder.class,RestaurantTable.class})
  @EnableJpaRepositories(basePackageClasses={ProductRepository.class,PosReceiptRepository.class,CostingRepository.class,RestaurantOrderRepository.class,RestaurantTableRepository.class})
- @Import({CostingService.class,CostingCalculator.class,ReceivingService.class,ProductionService.class,PackingService.class,FactoryStockService.class,StockService.class,StockRequestService.class,PosReceiptService.class,RestaurantPaymentService.class}) static class Config {}
+ @Import({CostingService.class,CostingCalculator.class,ReceivingService.class,ProductionService.class,PackingService.class,FactoryStockService.class,StockService.class,StockRequestService.class,PosReceiptService.class,com.binhlaig.pos.receipt.service.PosPriceOverridePolicy.class,RestaurantPaymentService.class}) static class Config {}
  static final String SCHEMA="factory_checkout_spring_"+UUID.randomUUID().toString().replace("-","");
  static final AtomicLong SHOPS=new AtomicLong(100);
  @DynamicPropertySource static void properties(DynamicPropertyRegistry r) throws Exception {
+  // This partial schema contains commerce and Factory only, not auth, public catalog or Sheets.
+  // Run every Factory migration plus the receipt migration against this fixture.
+  var migrationDir=java.nio.file.Files.createTempDirectory("factory-checkout-migrations-");
+  try(var files=java.nio.file.Files.list(java.nio.file.Path.of("src/main/resources/db/migration"))) {
+   for(var file:files.toList()) {
+    String name=file.getFileName().toString();
+    int version=Integer.parseInt(name.substring(1,name.indexOf("__")));
+    if((version>=36 && version<=55) || version==57 || version==58 || version==65 || version==66 || version==67 || version==68)
+     java.nio.file.Files.copy(file,migrationDir.resolve(file.getFileName()));
+   }
+  }
+  r.add("spring.flyway.locations",()->"filesystem:"+migrationDir.toAbsolutePath().toString().replace('\\','/'));
   try(var c=CostingPostgresTest.connect();var s=c.createStatement()) {
    s.execute("create schema "+SCHEMA);s.execute("set search_path to "+SCHEMA);
    // Existing commerce tables are populated by Hibernate in this disposable fixture; factory tables use Flyway.
@@ -64,6 +76,7 @@ class FactoryCheckoutSpringPostgresTest {
   r.add("spring.datasource.hikari.connection-init-sql",()->"set search_path to "+SCHEMA);r.add("spring.flyway.schemas",()->SCHEMA);r.add("spring.flyway.default-schema",()->SCHEMA);r.add("spring.jpa.properties.hibernate.default_schema",()->SCHEMA);
  }
  @AfterAll static void cleanup() throws Exception {try(var c=CostingPostgresTest.connect();var s=c.createStatement()){s.execute("drop schema "+SCHEMA+" cascade");}}
+ @MockitoBean AccountContextService accounts;
  @MockitoBean UserRepository users;@MockitoBean ShopRepository shops;@MockitoBean PhotoStorage photos;@MockitoBean PlanLimitService plans;@MockitoBean RestaurantAuthContext restaurantAuth;
  @Autowired CostingService costing;@Autowired ReceivingService receiving;@Autowired PosReceiptService pos;@Autowired RestaurantPaymentService restaurant;
  @Autowired ProductionService production;
@@ -99,9 +112,21 @@ class FactoryCheckoutSpringPostgresTest {
  long count(String table){return db.queryForObject("select count(*) from "+table+" where shop_id=?",Long.class,shop);}
  long revision(){return db.queryForObject("select coalesce((select version from factory_stock_revisions where shop_id=?),0)",Long.class,shop);}
  ReceiptCreateRequest request(String id,int quantity,Product... values) {
-  return ReceiptCreateRequest.builder().requestId(id).staffId("owner").paymentMethod("CASH").items(Arrays.stream(values).map(p->ReceiptItemRequest.builder().productId(p.getId().toString()).qty(quantity).price(BigDecimal.ONE).lineTotal(BigDecimal.valueOf(quantity)).build()).toList()).build();
+  return ReceiptCreateRequest.builder().requestId(id).staffId("owner").paymentMethod("CASH").items(Arrays.stream(values).map(p->ReceiptItemRequest.builder().productId(p.getId().toString()).qty(BigDecimal.valueOf(quantity)).price(BigDecimal.ONE).lineTotal(BigDecimal.valueOf(quantity)).build()).toList()).build();
  }
  ReceiptResponse checkout(ReceiptCreateRequest request){return pos.createReceipt(request,AuthenticatedUserInfo.builder().shopId(shop).userId(7L).build());}
+ @Test void decimalReceiptUsesExistingFactoryMappingAndWholeWarehouseRule() {
+  confirmAndMap();
+  var sale=request("decimal-factory-sale",1,product);
+  var line=sale.getItems().getFirst();line.setQty(new BigDecimal("0.50"));line.setLineTotal(new BigDecimal("0.50"));
+  assertThat(checkout(sale).getGrandTotal()).isEqualByComparingTo("0.50");
+  assertThat(balance(receivingId)).isEqualByComparingTo("17");
+  assertThat(checkout(sale).getGrandTotal()).isEqualByComparingTo("0.50");
+  assertThat(count("factory_sale_movements")).isEqualTo(1);
+  sale.setRequestId("invalid-decimal-factory-sale");line.setQty(new BigDecimal("0.25"));line.setLineTotal(new BigDecimal("0.25"));
+  assertThatThrownBy(()->checkout(sale)).hasMessageContaining("whole stock quantity");
+  assertThat(balance(receivingId)).isEqualByComparingTo("17");
+ }
  @Test void productionOutputCanBeCheckedOutThroughTheRealPosServiceAndRetried() {
   var draft=costing.create(auth,new CostingDtos.Save("Production Rice",null,List.of(CostingCalculatorTest.input())));
   var source=costing.finalizeSheet(auth,draft.id(),draft.version());

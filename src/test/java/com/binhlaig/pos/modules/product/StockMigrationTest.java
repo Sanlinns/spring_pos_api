@@ -43,6 +43,84 @@ class StockMigrationTest {
         }
     }
 
+    @Test void decimalReceiptMigrationPreservesHistoricalRowsAndSupportsFractionalAggregation() throws Exception {
+        try (Connection c = database(); Statement s = c.createStatement()) {
+            s.execute("ALTER TABLE pos_receipt_items ADD COLUMN id bigserial PRIMARY KEY");
+            s.execute("ALTER TABLE pos_receipt_items ADD CONSTRAINT receipt_fk FOREIGN KEY(receipt_id) REFERENCES pos_receipts(id)");
+            s.execute("CREATE INDEX receipt_item_product ON pos_receipt_items(product_id)");
+            s.execute(Files.readString(Path.of("src/main/resources/db/migration/V65__pos_receipt_decimal_quantity.sql")));
+            try (ResultSet r = s.executeQuery("SELECT count(*),sum(qty),min(id),max(id) FROM pos_receipt_items")) {
+                r.next(); assertThat(r.getInt(1)).isEqualTo(5); assertThat(r.getBigDecimal(2)).isEqualByComparingTo("71");
+                assertThat(r.getLong(3)).isEqualTo(1); assertThat(r.getLong(4)).isEqualTo(5);
+            }
+            s.execute("INSERT INTO pos_receipt_items(receipt_id,product_id,qty) VALUES(1,'1',0.25)");
+            try (ResultSet r = s.executeQuery("SELECT sum(qty) FROM pos_receipt_items WHERE receipt_id=1 AND product_id='1'")) {
+                r.next(); assertThat(r.getBigDecimal(1)).isEqualByComparingTo("52.25");
+            }
+            try (ResultSet r = s.executeQuery("SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND indexname='receipt_item_product'")) {
+                r.next(); assertThat(r.getInt(1)).isEqualTo(1);
+            }
+            Savepoint point = c.setSavepoint();
+            assertThatThrownBy(() -> s.execute("INSERT INTO pos_receipt_items(receipt_id,product_id,qty) VALUES(999,'1',1)"))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("receipt_fk");
+            c.rollback(point); c.rollback();
+        }
+    }
+
+    @Test void priceOverrideMigrationPreservesLegacyRowsAndEnforcesAuditConsistency() throws Exception {
+        try (Connection c = database(); Statement s = c.createStatement()) {
+            s.execute("ALTER TABLE pos_receipt_items ADD COLUMN price NUMERIC(15,2) NOT NULL DEFAULT 8000");
+            s.execute(Files.readString(Path.of("src/main/resources/db/migration/V66__pos_receipt_price_override_audit.sql")));
+            try (ResultSet r = s.executeQuery("SELECT count(*),sum(qty),sum(price) FROM pos_receipt_items WHERE original_unit_price IS NULL AND price_overridden IS NULL")) {
+                r.next(); assertThat(r.getInt(1)).isEqualTo(5); assertThat(r.getBigDecimal(2)).isEqualByComparingTo("71");
+                assertThat(r.getBigDecimal(3)).isEqualByComparingTo("40000");
+            }
+            s.execute("UPDATE pos_receipt_items SET original_unit_price=8000,price=7500,price_overridden=true,price_override_user_id=7,price_overridden_at=now() WHERE receipt_id=1 AND product_id='1'");
+            Savepoint point = c.setSavepoint();
+            assertThatThrownBy(() -> s.execute("UPDATE pos_receipt_items SET price_override_user_id=NULL WHERE price_overridden=true"))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("receipt_price_override_audit_check");
+            c.rollback(point);
+            assertThatThrownBy(() -> s.execute("UPDATE pos_receipt_items SET price_override_staff_id=7 WHERE price_overridden=true"))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("receipt_price_override_audit_check");
+            c.rollback();
+        }
+    }
+    @Test void totalPriceMigrationPreservesLegacyAuditsAndValidatesNewSnapshots() throws Exception {
+        try (Connection c=database(); Statement s=c.createStatement()) {
+            s.execute("CREATE TABLE shops(id BIGINT PRIMARY KEY); INSERT INTO shops VALUES(10)");
+            s.execute("ALTER TABLE pos_receipt_items ADD COLUMN price NUMERIC(15,2) NOT NULL DEFAULT 8000, ADD COLUMN line_total NUMERIC(15,2) NOT NULL DEFAULT 100, ADD COLUMN discount_percent NUMERIC(5,2) NOT NULL DEFAULT 0");
+            for (String file : java.util.List.of("V65__pos_receipt_decimal_quantity.sql","V66__pos_receipt_price_override_audit.sql"))
+                s.execute(Files.readString(Path.of("src/main/resources/db/migration",file)));
+            s.execute("UPDATE pos_receipt_items SET original_unit_price=8000,price=7500,price_overridden=true,price_override_user_id=7,price_overridden_at=now() WHERE receipt_id=1 AND product_id='1'");
+            s.execute(Files.readString(Path.of("src/main/resources/db/migration/V67__pos_custom_line_totals_and_permissions.sql")));
+            try(ResultSet r=s.executeQuery("SELECT count(*),sum(qty),sum(line_total) FROM pos_receipt_items")) {
+                r.next(); assertThat(r.getInt(1)).isEqualTo(5); assertThat(r.getBigDecimal(2)).isEqualByComparingTo("71"); assertThat(r.getBigDecimal(3)).isEqualByComparingTo("500");
+            }
+            try(ResultSet r=s.executeQuery("SELECT price,original_unit_price,price_overridden FROM pos_receipt_items WHERE receipt_id=1 AND product_id='1'")) {
+                r.next(); assertThat(r.getBigDecimal(1)).isEqualByComparingTo("7500"); assertThat(r.getBigDecimal(2)).isEqualByComparingTo("8000"); assertThat(r.getBoolean(3)).isTrue();
+            }
+            s.execute("INSERT INTO pos_receipt_items(receipt_id,product_id,qty,price,line_total,original_unit_price,price_overridden,price_override_user_id,price_overridden_at,custom_line_total,normal_line_total,effective_unit_price,price_difference,sale_unit,sale_quantity) VALUES(1,'23',0.50,10000,5000,4500,true,7,now(),5000,2250,10000,2750,'kyattha',50)");
+            Savepoint point=c.setSavepoint();
+            assertThatThrownBy(() -> s.execute("UPDATE pos_receipt_items SET price_difference=1 WHERE product_id='23'"))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("receipt_price_difference_check"); c.rollback(point);
+            assertThatThrownBy(() -> s.execute("UPDATE pos_receipt_items SET price_overridden=false,price_override_user_id=NULL,price_overridden_at=NULL WHERE product_id='23'"))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("receipt_price_override_audit_check"); c.rollback(point);
+            s.execute("INSERT INTO pos_price_override_permissions(shop_id,staff_id,allowed,granted_by_user_id) VALUES(10,17,false,7)");
+            s.execute(Files.readString(Path.of("src/main/resources/db/migration/V68__pos_price_override_user_accounts.sql")));
+            try(ResultSet r=s.executeQuery("SELECT allowed FROM pos_price_override_permissions WHERE shop_id=10 AND staff_id=17 AND user_id IS NULL")) {
+                r.next(); assertThat(r.getBoolean(1)).isFalse();
+            }
+            s.execute("INSERT INTO pos_price_override_permissions(shop_id,user_id,allowed,granted_by_user_id) VALUES(10,17,true,7)");
+            try(ResultSet r=s.executeQuery("SELECT count(*) FROM pos_price_override_permissions WHERE shop_id=10")) {
+                r.next(); assertThat(r.getInt(1)).isEqualTo(2);
+            }
+            point=c.setSavepoint();
+            assertThatThrownBy(()->s.execute("INSERT INTO pos_price_override_permissions(shop_id,staff_id,user_id,allowed,granted_by_user_id) VALUES(10,99,99,true,7)"))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("pos_price_override_account_check"); c.rollback(point);
+            c.rollback();
+        }
+    }
+
     @Test void migrationPreservesOpeningAndSeparatesHistoricalSalesWithoutFabricatingTotal() throws Exception {
         try (Connection c = database()) {
             migrate(c);

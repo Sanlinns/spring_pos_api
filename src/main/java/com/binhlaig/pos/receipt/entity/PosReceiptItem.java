@@ -34,11 +34,34 @@ public class PosReceiptItem {
     @Column(name = "product_name", nullable = false)
     private String productName;
 
-    @Column(nullable = false)
-    private Integer qty;
+    @Column(nullable = false, precision = 12, scale = 2)
+    private BigDecimal qty;
 
     @Column(nullable = false, precision = 15, scale = 2)
     private BigDecimal price;
+
+    @Column(name = "original_unit_price", precision = 15, scale = 2)
+    private BigDecimal originalUnitPrice;
+    @Column(name = "price_overridden")
+    private Boolean priceOverridden;
+    @Column(name = "price_override_user_id")
+    private Long priceOverrideUserId;
+    @Column(name = "price_override_staff_id")
+    private Long priceOverrideStaffId;
+    @Column(name = "price_overridden_at", columnDefinition = "timestamptz")
+    private java.time.Instant priceOverriddenAt;
+    @Column(name = "custom_line_total", precision = 15, scale = 2)
+    private BigDecimal customLineTotal;
+    @Column(name = "normal_line_total", precision = 15, scale = 2)
+    private BigDecimal normalLineTotal;
+    @Column(name = "effective_unit_price", precision = 30, scale = 12)
+    private BigDecimal effectiveUnitPrice;
+    @Column(name = "price_difference", precision = 15, scale = 2)
+    private BigDecimal priceDifference;
+    @Column(name = "sale_unit", length = 30)
+    private String saleUnit;
+    @Column(name = "sale_quantity", precision = 14, scale = 2)
+    private BigDecimal saleQuantity;
 
     @Column(name = "discount_percent", nullable = false, precision = 5, scale = 2)
     private BigDecimal discountPercent;
@@ -51,7 +74,7 @@ public class PosReceiptItem {
 
     @PrePersist
     void prePersist() {
-        if (qty == null) qty = 1;
+        if (qty == null) throw new IllegalArgumentException("qty is required");
         if (price == null) price = BigDecimal.ZERO;
         if (discountPercent == null) discountPercent = BigDecimal.ZERO;
         if (taxable == null) taxable = true;

@@ -19,9 +19,18 @@ public class ReceiptItemRequest {
     private String productName;
 
     @JsonAlias({"quantity"})
-    private Integer qty;
+    @com.fasterxml.jackson.databind.annotation.JsonSerialize(using = ReceiptQuantitySerializer.class)
+    private BigDecimal qty;
     private BigDecimal price;
     private BigDecimal discountPercent;
     private Boolean taxable;
     private BigDecimal lineTotal;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private BigDecimal customLineTotal;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String saleUnit;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private BigDecimal saleQuantity;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Boolean priceOverride;
 }

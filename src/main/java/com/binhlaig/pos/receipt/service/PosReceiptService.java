@@ -32,6 +32,10 @@ public class PosReceiptService {
     private final com.binhlaig.pos.factory.stock.FactoryStockService factoryStock;
     private final com.binhlaig.pos.modules.product.StockService stockService;
     private final com.binhlaig.pos.modules.product.StockRequestService stockRequests;
+    private final PosPriceOverridePolicy priceOverrides;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.core.env.Environment environment;
 
     @Transactional
     public ReceiptResponse createReceipt(
@@ -40,8 +44,13 @@ public class PosReceiptService {
     ) {
         if (request == null || userInfo == null || userInfo.getShopId() == null)
             throw new IllegalArgumentException("Receipt and shop are required");
-        return stockRequests.execute(userInfo.getShopId(), request.getRequestId(), "POS",
-                request, ReceiptResponse.class, () -> createReceiptOnce(request, userInfo));
+        try {
+            return stockRequests.execute(userInfo.getShopId(), request.getRequestId(), "POS",
+                    request, ReceiptResponse.class, () -> createReceiptOnce(request, userInfo));
+        } catch (ReceiptPricingException rejected) {
+            rejected.observeTransactionCompletion();
+            throw rejected;
+        }
     }
 
     private ReceiptResponse createReceiptOnce(ReceiptCreateRequest request, AuthenticatedUserInfo userInfo) {
@@ -66,13 +75,26 @@ public class PosReceiptService {
         }).toList();
         stockRequests.lockProducts(userInfo.getShopId(), productIds);
         factoryStock.lockForProducts(userInfo.getShopId(), productIds);
+        // Validate combined demand while every product is locked; keep each sale line's price separate.
+        var quantities = new java.util.HashMap<Long, BigDecimal>();
+        for (ReceiptItemRequest item : request.getItems()) {
+            Long id = Long.valueOf(item.getProductId().trim());
+            Product product = productRepository.findByIdAndShopIdForUpdate(id, userInfo.getShopId())
+                    .orElseThrow(() -> new IllegalArgumentException("Product not found in this shop."));
+            available(product);
+            BigDecimal qty = ReceiptQuantity.validate(item.getQty(), product.getUnit());
+            ReceiptQuantity.validateSale(qty, product.getUnit(), item.getSaleUnit(), item.getSaleQuantity());
+            quantities.merge(id, qty, BigDecimal::add);
+            if (!factoryStock.mapped(product) && quantities.get(id).compareTo(nullToZero(product.getProductQuantityAmount())) > 0)
+                throw insufficientStock();
+        }
 
         PosReceipt receipt = PosReceipt.builder()
                 .receiptNo(generateReceiptNo())
 
-                .staffId(requiredText(request.getStaffId(), "staffId"))
-                .staffName(request.getStaffName())
-                .staffRole(request.getStaffRole())
+                .staffId(String.valueOf(userInfo.getStaffAccountId() != null ? userInfo.getStaffAccountId() : userInfo.getUserId()))
+                .staffName(userInfo.getName())
+                .staffRole(userInfo.getRole())
 
                 .paymentMethod(requiredText(request.getPaymentMethod(), "paymentMethod"))
                 .subtotal(nullToZero(request.getSubtotal()))
@@ -108,6 +130,7 @@ public class PosReceiptService {
             receipt.addItem(receiptItem);
         }
 
+        validateTotals(receipt, request, userInfo);
         PosReceipt saved = receiptRepository.save(receipt);
 
         return ReceiptResponse.builder()
@@ -146,30 +169,56 @@ public class PosReceiptService {
                 .findByIdAndShopIdForUpdate(productId, shopId)
                 .orElseThrow(() -> new IllegalArgumentException("Product not found in this shop."));
 
-        if (product.getDeletedAt() != null || !Boolean.TRUE.equals(product.getAvailableForSale())) {
-            throw new IllegalStateException(
-                    product.getProductName() + " is currently unavailable for sale.");
-        }
+        available(product);
 
-        int soldQty = item.getQty() == null ? 1 : item.getQty();
-
-        if (soldQty <= 0) {
-            throw new IllegalArgumentException("Qty must be greater than 0.");
-        }
+        BigDecimal soldQty = ReceiptQuantity.validate(item.getQty(), product.getUnit());
 
         BigDecimal currentStock = nullToZero(product.getProductQuantityAmount());
-        BigDecimal soldQtyValue = BigDecimal.valueOf(soldQty);
+        BigDecimal soldQtyValue = soldQty;
 
         if (!factoryStock.mapped(product) && currentStock.compareTo(soldQtyValue) < 0) {
-            throw new IllegalArgumentException(
-                    product.getProductName()
-                            + " stock မလုံလောက်ပါ။ Available: "
-                            + formatQuantity(currentStock)
-                            + ", Cart: "
-                            + soldQty
-            );
+            throw insufficientStock();
         }
 
+        BigDecimal originalPrice = money(product.getProductPrice(), "product price");
+        // Missing price remains catalog-priced for older clients; explicit prices are never silently replaced.
+        BigDecimal price = item.getPrice() == null ? originalPrice : money(item.getPrice(), "selling price");
+        BigDecimal discount = percent(nullToZero(product.getProductDiscount()));
+        same(item.getDiscountPercent(), discount, "discountPercent");
+        BigDecimal factor = BigDecimal.ONE.subtract(discount.movePointLeft(2));
+        BigDecimal normalLineTotal = money(round(originalPrice.multiply(soldQty)), "normalLineTotal");
+        BigDecimal catalogLineTotal = round(originalPrice.multiply(soldQty).multiply(factor));
+        boolean custom = item.getCustomLineTotal() != null;
+        BigDecimal lineTotal;
+        if (custom) {
+            if (!ReceiptQuantity.isWeight(product.getUnit())) throw invalidPrice("Custom totals require a weight-based product");
+            // In total-price mode price is an optional catalog reference, not a second override.
+            same(item.getPrice(), originalPrice, "price");
+            lineTotal = money(item.getCustomLineTotal(), "customLineTotal");
+            if (lineTotal.signum() <= 0) throw invalidPrice("customLineTotal must be positive");
+        } else {
+            lineTotal = round(price.multiply(soldQty).multiply(factor));
+        }
+        boolean overridden = custom ? lineTotal.compareTo(catalogLineTotal) != 0 : price.compareTo(originalPrice) != 0;
+        com.binhlaig.pos.auth.AccountContextService.Context overrideActor = null;
+        if (overridden) {
+            if (!custom && price.signum() == 0) throw invalidPrice("Custom selling price must be greater than zero");
+            if (factoryStock.mapped(product)) throw new ReceiptPricingException(
+                    org.springframework.http.HttpStatus.FORBIDDEN, "PRICE_OVERRIDE_NOT_ALLOWED", "Price overrides are not supported for Factory inventory");
+            overrideActor = custom ? priceOverrides.authorizeLineTotal(product, lineTotal, soldQty) : priceOverrides.authorize(product, price);
+        }
+        same(item.getLineTotal(), lineTotal, "lineTotal");
+        BigDecimal effectivePrice = lineTotal.divide(soldQty, 12, java.math.RoundingMode.HALF_UP);
+        if (custom) price = money(round(effectivePrice), "selling price");
+        boolean taxable = item.getTaxable() == null || item.getTaxable();
+        if (taxRate(shopId).signum() > 0) {
+            String configured = environment.getProperty("pos.receipts.shops." + shopId + ".products." + productId + ".taxable", "true");
+            if (!List.of("true", "false").contains(configured)) throw new IllegalArgumentException("Invalid server taxable configuration");
+            boolean authoritativeTaxable = Boolean.parseBoolean(configured);
+            if (item.getTaxable() != null && taxable != authoritativeTaxable)
+                throw new IllegalArgumentException("Inconsistent or unauthorized taxable flag");
+            taxable = authoritativeTaxable;
+        }
         stockService.sell(product, soldQtyValue, reference);
         productRepository.save(product);
 
@@ -179,10 +228,21 @@ public class PosReceiptService {
                 .sku(product.getSku())
                 .productName(requiredText(product.getProductName(), "productName"))
                 .qty(soldQty)
-                .price(nullToZero(item.getPrice()))
-                .discountPercent(nullToZero(item.getDiscountPercent()))
-                .taxable(item.getTaxable() == null || item.getTaxable())
-                .lineTotal(nullToZero(item.getLineTotal()))
+                .price(price)
+                .originalUnitPrice(originalPrice)
+                .priceOverridden(overridden)
+                .priceOverrideUserId(overrideActor == null ? null : overrideActor.getUserId())
+                .priceOverrideStaffId(overrideActor == null ? null : overrideActor.getStaffId())
+                .priceOverriddenAt(overridden ? java.time.Instant.now() : null)
+                .customLineTotal(item.getCustomLineTotal())
+                .normalLineTotal(normalLineTotal)
+                .effectiveUnitPrice(effectivePrice)
+                .priceDifference(lineTotal.subtract(normalLineTotal))
+                .saleUnit(item.getSaleUnit() == null ? null : ReceiptQuantity.normalize(item.getSaleUnit()))
+                .saleQuantity(item.getSaleQuantity())
+                .discountPercent(discount)
+                .taxable(taxable)
+                .lineTotal(lineTotal)
                 .build();
     }
 
@@ -287,6 +347,17 @@ public class PosReceiptService {
                 .productName(item.getProductName())
                 .qty(item.getQty())
                 .price(nullToZero(item.getPrice()))
+                .originalUnitPrice(item.getOriginalUnitPrice())
+                .priceOverridden(item.getPriceOverridden())
+                .priceOverrideUserId(item.getPriceOverrideUserId())
+                .priceOverrideStaffId(item.getPriceOverrideStaffId())
+                .priceOverriddenAt(item.getPriceOverriddenAt())
+                .customLineTotal(item.getCustomLineTotal())
+                .normalLineTotal(item.getNormalLineTotal())
+                .effectiveUnitPrice(item.getEffectiveUnitPrice())
+                .priceDifference(item.getPriceDifference())
+                .saleUnit(item.getSaleUnit())
+                .saleQuantity(item.getSaleQuantity())
                 .discountPercent(nullToZero(item.getDiscountPercent()))
                 .taxable(item.getTaxable())
                 .lineTotal(nullToZero(item.getLineTotal()))
@@ -297,6 +368,75 @@ public class PosReceiptService {
         String time = DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS").withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.now());
 
         return "R-" + time + "-" + java.util.UUID.randomUUID();
+    }
+
+    private void validateTotals(PosReceipt receipt, ReceiptCreateRequest request, AuthenticatedUserInfo user) {
+        BigDecimal subtotal = receipt.getItems().stream().map(PosReceiptItem::getLineTotal)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal discount = percent(nullToZero(request.getDiscountPercent()));
+        if (discount.signum() != 0 && !List.of("OWNER", "ADMIN", "ROLE_OWNER", "ROLE_ADMIN").contains(String.valueOf(user.getRole())))
+            throw new IllegalArgumentException("Only owners/admins may authorize receipt discounts");
+        BigDecimal factor = BigDecimal.ONE.subtract(discount.movePointLeft(2));
+        // No tax configuration existed in the POS service. Explicit server configuration replaces client authority.
+        BigDecimal rate = taxRate(user.getShopId());
+        BigDecimal taxable = receipt.getItems().stream().filter(i -> Boolean.TRUE.equals(i.getTaxable()))
+                .map(PosReceiptItem::getLineTotal).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal tax = round(taxable.multiply(factor).multiply(rate.movePointLeft(2)));
+        BigDecimal grand = round(subtotal.multiply(factor)).add(tax);
+        same(request.getSubtotal(), subtotal, "subtotal");
+        same(request.getTaxAmount(), tax, "taxAmount");
+        same(request.getGrandTotal(), grand, "grandTotal");
+        BigDecimal cash = money(nullToZero(request.getCashGiven()), "cashGiven");
+        boolean cashPayment = "CASH".equalsIgnoreCase(receipt.getPaymentMethod());
+        // Missing cash retains support for clients which do not track tender; explicitly supplied tender must cover the sale.
+        if (cashPayment && request.getCashGiven() != null && cash.compareTo(grand) < 0)
+            throw new IllegalArgumentException("Insufficient cashGiven");
+        BigDecimal change = cashPayment && request.getCashGiven() != null ? cash.subtract(grand) : BigDecimal.ZERO;
+        if (!cashPayment && cash.signum() != 0) throw new IllegalArgumentException("cashGiven requires CASH payment");
+        same(request.getChangeAmount(), change, "changeAmount");
+        receipt.setSubtotal(subtotal); receipt.setTaxAmount(tax); receipt.setGrandTotal(grand);
+        receipt.setDiscountPercent(discount); receipt.setCashGiven(cash); receipt.setChangeAmount(change);
+    }
+
+    private static BigDecimal round(BigDecimal value) {
+        return value.setScale(2, java.math.RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal taxRate(Long shopId) {
+        return percent(environment == null ? BigDecimal.ZERO : new BigDecimal(environment.getProperty(
+                "pos.receipts.shops." + shopId + ".tax-rate-percent", "0")));
+    }
+
+    private static BigDecimal money(BigDecimal value, String field) {
+        if (value == null || value.signum() < 0 || value.stripTrailingZeros().scale() > 2
+                || value.compareTo(new BigDecimal("9999999999999.99")) > 0)
+            throw invalidPrice(field + " requires nonnegative money with at most 2 decimal places");
+        return value;
+    }
+
+    private static BigDecimal percent(BigDecimal value) {
+        money(value, "percent");
+        if (value.compareTo(new BigDecimal("100")) > 0) throw new IllegalArgumentException("Percent must be <= 100");
+        return value;
+    }
+
+    private static void same(BigDecimal supplied, BigDecimal expected, String field) {
+        money(expected, field);
+        if (supplied != null && money(supplied, field).compareTo(expected) != 0)
+            throw ReceiptPricingException.totalMismatch(field, supplied, expected);
+    }
+
+    private static ReceiptPricingException invalidPrice(String message) {
+        return new ReceiptPricingException(org.springframework.http.HttpStatus.BAD_REQUEST, "INVALID_CUSTOM_PRICE", message);
+    }
+
+    private static ReceiptPricingException insufficientStock() {
+        return new ReceiptPricingException(org.springframework.http.HttpStatus.CONFLICT, "INSUFFICIENT_STOCK", "Insufficient stock for the combined sale quantity");
+    }
+
+    private static void available(Product product) {
+        if (product.getDeletedAt() != null || !Boolean.TRUE.equals(product.getAvailableForSale()))
+            throw new IllegalStateException(product.getProductName() + " is currently unavailable for sale.");
     }
 
     private BigDecimal nullToZero(BigDecimal value) {
