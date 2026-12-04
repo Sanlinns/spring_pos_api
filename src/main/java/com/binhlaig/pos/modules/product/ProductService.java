@@ -104,7 +104,54 @@ public class ProductService {
             String createdBy,
             String authorization
     ) throws Exception {
+        return create(
+                sku,
+                productName,
+                productPrice,
+                productQuantityAmount,
+                barcode,
+                category,
+                null,
+                productType,
+                productDiscount,
+                note,
+                image,
+                createdByUserId,
+                createdByUsername,
+                createdByName,
+                createdByRole,
+                shopId,
+                shopCode,
+                createdBy,
+                authorization
+        );
+    }
 
+    @Transactional
+    public ProductResponse create(
+            String sku,
+            String productName,
+            BigDecimal productPrice,
+            BigDecimal productQuantityAmount,
+            String barcode,
+            String category,
+            String unit,
+            ProductType productType,
+            BigDecimal productDiscount,
+            String note,
+            MultipartFile image,
+
+            Long createdByUserId,
+            String createdByUsername,
+            String createdByName,
+            String createdByRole,
+            Long shopId,
+            String shopCode,
+            String createdBy,
+            String authorization
+    ) throws Exception {
+
+        String normalizedUnit = validateUnit(unit);
         String finalSku = cleanRequired(sku, "SKU");
         String finalProductName = cleanRequired(productName, "Product name");
 
@@ -152,6 +199,7 @@ public class ProductService {
                 .productQuantityAmount(productQuantityAmount == null ? BigDecimal.ZERO : productQuantityAmount)
                 .barcode(cleanNullable(barcode))
                 .category(cleanNullable(category))
+                .unit(normalizedUnit)
                 .productType(productType == null ? ProductType.OTHER : productType)
                 .productDiscount(productDiscount == null ? BigDecimal.ZERO : productDiscount)
                 .note(cleanNullable(note))
@@ -235,6 +283,48 @@ public class ProductService {
             String shopCode,
             String authorization
     ) throws Exception {
+        return update(
+                id,
+                sku,
+                productName,
+                productPrice,
+                productQuantityAmount,
+                barcode,
+                category,
+                null,
+                productType,
+                productDiscount,
+                note,
+                image,
+                createdByUserId,
+                createdByUsername,
+                shopId,
+                shopCode,
+                authorization
+        );
+    }
+
+    @Transactional
+    public ProductResponse update(
+            Long id,
+            String sku,
+            String productName,
+            BigDecimal productPrice,
+            BigDecimal productQuantityAmount,
+            String barcode,
+            String category,
+            String unit,
+            ProductType productType,
+            BigDecimal productDiscount,
+            String note,
+            MultipartFile image,
+
+            Long createdByUserId,
+            String createdByUsername,
+            Long shopId,
+            String shopCode,
+            String authorization
+    ) throws Exception {
 
         AccountContextService.Context currentUser = getCurrentUserOrNull();
         Long currentShopId = currentUser == null ? null : currentUser.getShopId();
@@ -243,6 +333,10 @@ public class ProductService {
                     "Product edit cannot change stock; use ADD_STOCK or STOCK_CORRECTION");
         }
         Product p = lockProductForCurrentShop(id, currentShopId);
+
+        if (unit != null) {
+            p.setUnit(validateUnit(unit));
+        }
 
         if (sku != null && !sku.trim().isEmpty()) {
             String newSku = sku.trim();
@@ -500,6 +594,14 @@ public class ProductService {
         }
 
         return value.trim();
+    }
+
+    private String validateUnit(String value) {
+        String normalized = cleanNullable(value);
+        if (normalized != null && normalized.codePointCount(0, normalized.length()) > 30) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unit must be at most 30 characters");
+        }
+        return normalized;
     }
 
     private String cleanNullable(String value) {

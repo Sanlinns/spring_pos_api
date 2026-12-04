@@ -30,10 +30,7 @@ public class Product {
     @Column(nullable = false, length = 64, unique = true)
     private String sku;
 
-    /**
-     * DB has NOT NULL column "name".
-     * Keep it in-sync with productName.
-     */
+    // Keep the legacy NOT NULL name column populated.
     @Column(name = "name", nullable = false, length = 255)
     private String name;
 
@@ -48,16 +45,22 @@ public class Product {
 
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal openingBalance;
+
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal totalStock;
+
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal soldQuantity;
+
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal stockCorrection;
+
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal historicalSoldQuantity;
+
     @Column(nullable = false)
     private Instant stockTrackingStartedAt;
+
     @Column(nullable = false, length = 32)
     private String stockTrackingBasis;
 
@@ -71,6 +74,9 @@ public class Product {
     @Column(length = 64)
     private String category;
 
+    @Column(name = "unit", length = 30)
+    private String unit;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "product_type", length = 32)
     private ProductType productType;
@@ -81,20 +87,14 @@ public class Product {
     @Column(columnDefinition = "text")
     private String note;
 
-    // uploaded image path, e.g. /uploads/products/xxx.jpg
     @Column(name = "image_path", length = 512)
     private String imagePath;
 
-    /**
-     * Product owner info
-     */
     @Column(name = "created_by_user_id")
     private Long createdByUserId;
 
     @Column(name = "created_by_staff_id")
     private Long createdByStaffId;
-
-
 
     @Column(name = "created_by_username", length = 150)
     private String createdByUsername;
@@ -111,11 +111,6 @@ public class Product {
     @Column(name = "shop_code", length = 100)
     private String shopCode;
 
-    /**
-     * DB column is jsonb.
-     * This fixes:
-     * found [jsonb], but expecting [text]
-     */
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "created_by", columnDefinition = "jsonb")
     private String createdBy;
@@ -193,6 +188,8 @@ public class Product {
             category = emptyToNull(category);
         }
 
+        unit = emptyToNull(unit);
+
         if (shopCode != null) {
             shopCode = emptyToNull(shopCode);
         }
@@ -213,7 +210,6 @@ public class Product {
             note = emptyToNull(note);
         }
 
-        // ensure name/productName never null
         if (name == null || name.isBlank()) {
             name = productName;
         }

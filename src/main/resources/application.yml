@@ -2,6 +2,9 @@ server:
   port: ${SERVER_PORT:8080}
 
 spring:
+  config:
+    # Local Office settings only; never import or replace POS credentials.
+    import: optional:file:./.env.office[.properties]
   servlet:
     multipart:
       max-file-size: 5MB
@@ -70,3 +73,13 @@ app:
 
 
 
+
+# Office JWT keys are independent of POS credentials. Missing/invalid keys fail closed.
+office:
+  jwt:
+    secret-base64: ${OFFICE_JWT_SECRET_BASE64:}
+    diagnostics-enabled: ${OFFICE_JWT_DIAGNOSTICS:false}
+    issuer: ${OFFICE_JWT_ISSUER:binhlaig-office}
+    audience: ${OFFICE_JWT_AUDIENCE:binhlaig-sheet-api}
+sheet:
+  max-payload-bytes: ${SHEET_MAX_PAYLOAD_BYTES:10485760}

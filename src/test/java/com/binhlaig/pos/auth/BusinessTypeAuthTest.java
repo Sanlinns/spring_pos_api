@@ -42,7 +42,7 @@ class BusinessTypeAuthTest {
                 null, null, null, null, null, null, null, null, null);
         SessionService.Issued issued = new SessionService.Issued(session,"test-refresh");
         when(sessions.create(eq("USER"), eq(1L), eq(10L), any(), any(), any(), any())).thenReturn(issued);
-        when(sessions.refresh(eq("test-refresh"), any())).thenReturn(issued);
+        when(sessions.refresh(eq("test-refresh"), any(), any())).thenReturn(issued);
         StaffRepository staffRepository = mock(StaffRepository.class);
         AuthService auth = new AuthService(users, staffRepository, encoder, jwt,
                 mock(AuthenticationManager.class), mock(FileStorageService.class), plans,
@@ -61,7 +61,7 @@ class BusinessTypeAuthTest {
                 "device", "Till", "hash", OffsetDateTime.now().plusHours(1),
                 null, null, null, OffsetDateTime.now(), null, null, null, null, null,
                 null, null, null, null, null, null, null, null, null);
-        when(sessions.refresh(eq("staff-refresh"), any())).thenReturn(new SessionService.Issued(staffSession,"next"));
+        when(sessions.refresh(eq("staff-refresh"), any(), any())).thenReturn(new SessionService.Issued(staffSession,"next"));
         var staffResponse = auth.refresh("staff-refresh").response();
         assertThat(staffResponse.getBusinessType()).isEqualTo(type.name());
         assertThat(jwt.extractBusinessType(staffResponse.getToken())).isEqualTo(type.name());

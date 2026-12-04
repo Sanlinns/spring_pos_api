@@ -41,6 +41,13 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     private final AdminUserRepository adminUserRepository;
     private final com.binhlaig.pos.auth.session.SessionService sessions;
 
+    // Sheet bridge tokens are authenticated exclusively by the Sheet filter chain.
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        String path = request.getRequestURI().substring(request.getContextPath().length());
+        return path.equals("/api/sheet") || path.startsWith("/api/sheet/");
+    }
+
     @Override
     protected void doFilterInternal(
             @NonNull HttpServletRequest request,
