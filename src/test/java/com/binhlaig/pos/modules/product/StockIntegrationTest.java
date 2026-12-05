@@ -108,6 +108,51 @@ class StockIntegrationTest {
         return pos.createReceipt(request, AuthenticatedUserInfo.builder().shopId(10L).build());
     }
 
+    private Product countProduct() {
+        Product p=create("10");
+        return new TransactionTemplate(transactions).execute(tx -> {
+            var locked=products.findByIdAndShopIdForUpdate(p.getId(),10L).orElseThrow();
+            locked.setUnit("package"); locked.setProductPrice(new BigDecimal("1000"));
+            return products.saveAndFlush(locked);
+        });
+    }
+    private ReceiptCreateRequest countCustomSale(Product p) {
+        var request=sale(p,3); var item=request.getItems().getFirst();
+        item.setSaleUnit("STOCK"); item.setSaleQuantity(new BigDecimal("3"));
+        item.setPrice(new BigDecimal("1200")); item.setCustomLineTotal(new BigDecimal("3600"));
+        item.setLineTotal(new BigDecimal("3600"));
+        return request;
+    }
+    @Test void countCustomTotalRetryAndMultipleLinesPreservePricesAndDeductOnce() {
+        Product p=countProduct(); var request=countCustomSale(p);
+        request.setItems(List.of(request.getItems().getFirst(),ReceiptItemRequest.builder()
+                .productId(p.getId().toString()).qty(new BigDecimal("2")).price(new BigDecimal("1000"))
+                .customLineTotal(new BigDecimal("1500")).lineTotal(new BigDecimal("1500")).build()));
+        var first=checkout(request);
+        assertThat(first.getGrandTotal()).isEqualByComparingTo("5100");
+        assertThat(checkout(request).getId()).isEqualTo(first.getId());
+        var stored=products.findById(p.getId()).orElseThrow();
+        assertThat(stored.getProductQuantityAmount()).isEqualByComparingTo("5");
+        assertThat(stored.getProductPrice()).isEqualByComparingTo("1000");
+        var lines=pos.getReceiptByNo(first.getReceiptNo(),AuthenticatedUserInfo.builder().shopId(10L).build()).getItems();
+        assertThat(lines).hasSize(2);
+        assertThat(lines).extracting(ReceiptItemResponse::getLineTotal)
+                .usingComparatorForType(BigDecimal::compareTo,BigDecimal.class)
+                .containsExactlyInAnyOrder(new BigDecimal("3600"),new BigDecimal("1500"));
+        assertThat(movements.findAll().stream().filter(m -> m.getProductId().equals(p.getId()) && m.getOperation().equals("SALE")).count()).isEqualTo(2);
+    }
+    @Test void invalidCountCustomReceiptRollsBackStockLedgerAndIdempotencyThenAllowsRetry() {
+        Product p=countProduct(); var request=countCustomSale(p); request.setGrandTotal(BigDecimal.ONE);
+        assertThatThrownBy(() -> checkout(request)).isInstanceOf(com.binhlaig.pos.receipt.service.ReceiptPricingException.class);
+        var stored=products.findById(p.getId()).orElseThrow();
+        assertThat(stored.getProductQuantityAmount()).isEqualByComparingTo("10");
+        assertThat(stored.getProductPrice()).isEqualByComparingTo("1000");
+        assertThat(requests.findByShopIdAndRequestKey(10L,request.getRequestId())).isEmpty();
+        assertThat(movements.findAll().stream().filter(m -> m.getProductId().equals(p.getId()) && m.getOperation().equals("SALE")).count()).isZero();
+        request.setGrandTotal(new BigDecimal("3600"));
+        assertThat(checkout(request).getGrandTotal()).isEqualByComparingTo("3600");
+    }
+
     @Test void softDeletionMigrationRetainsExistingRowsAsActive() throws Exception {
         String migration = java.nio.file.Files.readString(java.nio.file.Path.of(
                 "src/main/resources/db/migration/V27__product_soft_deletion.sql"));

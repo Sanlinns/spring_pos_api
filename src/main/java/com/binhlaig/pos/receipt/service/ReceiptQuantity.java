@@ -53,7 +53,7 @@ final class ReceiptQuantity {
         if (Set.of("ပိဿာ", "ပိသာ", "viss").contains(normalized)) {
             if (qty.compareTo(new BigDecimal("0.05")) < 0)
                 throw new ReceiptPricingException(org.springframework.http.HttpStatus.BAD_REQUEST, "INVALID_SALE_QUANTITY", "Minimum Viss sale is 0.05 (5 Kyattha)");
-        } else if (Set.of("piece", "pieces", "ခု", "bottle", "bottles", "ဘူး", "pack", "packs", "ထုပ်", "carton", "cartons",
+        } else if (Set.of("piece", "pieces", "ခု", "bottle", "bottles", "ဘူး", "pack", "packs", "package", "packages", "box", "boxes", "ထုပ်", "carton", "cartons",
                 "ကျပ်သား", "kyattha").contains(normalized) && qty.stripTrailingZeros().scale() > 0) {
             throw new ReceiptPricingException(org.springframework.http.HttpStatus.BAD_REQUEST, "INVALID_SALE_QUANTITY", "This stock unit requires whole quantities");
         }

@@ -70,7 +70,7 @@ class DecimalReceiptTest {
         request.getItems().getFirst().setQty(null);
         assertThatThrownBy(() -> service.createReceipt(request,user)).isInstanceOf(ReceiptPricingException.class);
     }
-    @ParameterizedTest @ValueSource(strings={"piece", "ခု", "bottle", "ဘူး", "pack", "ထုပ်", "carton"})
+    @ParameterizedTest @ValueSource(strings={"piece", "ခု", "bottle", "ဘူး", "pack", "package", "box", "ထုပ်", "carton"})
     void countUnitsRejectFractionsAndAcceptIntegers(String unit) {
         product.setUnit(unit);
         assertThatThrownBy(() -> service.createReceipt(request,user)).hasMessageContaining("whole");
@@ -337,6 +337,73 @@ class DecimalReceiptTest {
         assertThat(service.createReceipt(request,user).getGrandTotal()).isEqualByComparingTo("15000");
         assertThat(product.getProductQuantityAmount()).isEqualByComparingTo("8");
         assertThat(product.getProductPrice()).isEqualByComparingTo("8000");
+    }
+    @ParameterizedTest @ValueSource(strings={"piece", "bottle", "package", "box", "carton", "other", "kyattha", "ကျပ်သား"})
+    void customStockTotalSupportsAllUnitsAndPreservesCatalogAndAudit(String unit) {
+        enableOverrides(); product.setUnit(unit); product.setProductPrice(new BigDecimal("1000"));
+        product.setProductQuantityAmount(BigDecimal.TEN);
+        var item=request.getItems().getFirst(); item.setQty(new BigDecimal("3"));
+        item.setPrice(new BigDecimal("1200")); item.setCustomLineTotal(new BigDecimal("3600"));
+        item.setSaleUnit("STOCK"); item.setSaleQuantity(new BigDecimal("3")); item.setLineTotal(new BigDecimal("3600"));
+        item.setPriceOverride(false);
+        assertThat(service.createReceipt(request,user).getGrandTotal()).isEqualByComparingTo("3600");
+        assertThat(product.getProductQuantityAmount()).isEqualByComparingTo("7");
+        assertThat(product.getProductPrice()).isEqualByComparingTo("1000");
+        verify(receipts).save(argThat(r -> {
+            var line=r.getItems().getFirst();
+            return line.getOriginalUnitPrice().compareTo(new BigDecimal("1000"))==0
+                    && line.getEffectiveUnitPrice().compareTo(new BigDecimal("1200"))==0
+                    && line.getNormalLineTotal().compareTo(new BigDecimal("3000"))==0
+                    && Boolean.TRUE.equals(line.getPriceOverridden()) && line.getPriceOverrideUserId().equals(3L)
+                    && line.getPriceOverriddenAt()!=null;
+        }));
+    }
+    @ParameterizedTest @ValueSource(strings={"2400", "3600"})
+    void stockCustomTotalUsesPermissionForDecreasesAndIncreases(String total) {
+        product.setUnit("piece"); product.setProductPrice(new BigDecimal("1000"));
+        var item=request.getItems().getFirst(); item.setQty(new BigDecimal("3"));
+        item.setCustomLineTotal(new BigDecimal(total)); item.setPriceOverride(true); request.setStaffRole("ADMIN");
+        when(accounts.resolve(any())).thenReturn(overrideContext(true,10L,"SUPERMARKET"));
+        assertThatThrownBy(() -> service.createReceipt(request,user)).isInstanceOfSatisfying(ReceiptPricingException.class,
+                e -> assertThat(e.getCode()).isEqualTo("PRICE_OVERRIDE_NOT_ALLOWED"));
+        verify(movements,never()).save(any());
+        enableOverrides(); when(accounts.resolve(any())).thenReturn(overrideContext(false,10L,"SUPERMARKET"));
+        assertThat(service.createReceipt(request,user).getGrandTotal()).isEqualByComparingTo(total);
+    }
+    @Test void stockCustomTotalValidatesSubmittedActualAmount() {
+        enableOverrides(); product.setUnit("bottle");
+        var item=request.getItems().getFirst(); item.setQty(BigDecimal.ONE);
+        item.setCustomLineTotal(new BigDecimal("9000")); item.setLineTotal(new BigDecimal("8000"));
+        assertThatThrownBy(() -> service.createReceipt(request,user)).isInstanceOfSatisfying(ReceiptPricingException.class,
+                e -> assertThat(e.getCode()).isEqualTo("PRICE_TOTAL_MISMATCH"));
+        verify(movements,never()).save(any());
+    }
+    @ParameterizedTest @ValueSource(strings={"0", "-1", "3600.001", "10000000000000"})
+    void countCustomTotalRetainsMoneyValidation(String total) {
+        enableOverrides(); product.setUnit("package");
+        var item=request.getItems().getFirst(); item.setQty(new BigDecimal("3"));
+        item.setCustomLineTotal(new BigDecimal(total));
+        assertThatThrownBy(() -> service.createReceipt(request,user)).isInstanceOfSatisfying(ReceiptPricingException.class,
+                e -> assertThat(e.getCode()).isEqualTo("INVALID_CUSTOM_PRICE"));
+        verify(movements,never()).save(any());
+    }
+    @Test void countFrontendPayloadAcceptsCatalogReferenceWithCustomTotal() throws Exception {
+        enableOverrides(); product.setUnit("piece"); product.setProductPrice(new BigDecimal("1000"));
+        var item=request.getItems().getFirst(); item.setQty(new BigDecimal("3"));
+        item.setPrice(new BigDecimal("1000")); item.setCustomLineTotal(new BigDecimal("3600"));
+        item.setSaleUnit("STOCK"); item.setSaleQuantity(new BigDecimal("3")); item.setLineTotal(new BigDecimal("3600"));
+        api().perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/pos/receipts")
+                .contentType("application/json").content(new ObjectMapper().writeValueAsString(request)))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.grandTotal").value(3600));
+    }
+    @Test void conflictingCustomUnitPriceAndTotalAreRejected() {
+        enableOverrides(); product.setUnit("piece");
+        var item=request.getItems().getFirst(); item.setQty(new BigDecimal("3"));
+        item.setPrice(new BigDecimal("1200")); item.setCustomLineTotal(new BigDecimal("3500"));
+        assertThatThrownBy(() -> service.createReceipt(request,user)).isInstanceOfSatisfying(ReceiptPricingException.class,
+                e -> assertThat(e.getCode()).isEqualTo("PRICE_TOTAL_MISMATCH"));
+        verify(movements,never()).save(any());
     }
     private org.springframework.test.web.servlet.MockMvc api() {
         return org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(

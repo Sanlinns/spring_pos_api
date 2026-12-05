@@ -191,11 +191,12 @@ public class PosReceiptService {
         boolean custom = item.getCustomLineTotal() != null;
         BigDecimal lineTotal;
         if (custom) {
-            if (!ReceiptQuantity.isWeight(product.getUnit())) throw invalidPrice("Custom totals require a weight-based product");
-            // In total-price mode price is an optional catalog reference, not a second override.
-            same(item.getPrice(), originalPrice, "price");
             lineTotal = money(item.getCustomLineTotal(), "customLineTotal");
             if (lineTotal.signum() <= 0) throw invalidPrice("customLineTotal must be positive");
+            // Total-price clients send either the catalog reference or the effective selling price.
+            // The exact total is authoritative; never reconstruct it from a rounded unit price.
+            if (item.getPrice() != null && price.compareTo(originalPrice) != 0)
+                same(price, round(lineTotal.divide(soldQty, 12, java.math.RoundingMode.HALF_UP)), "price");
         } else {
             lineTotal = round(price.multiply(soldQty).multiply(factor));
         }
