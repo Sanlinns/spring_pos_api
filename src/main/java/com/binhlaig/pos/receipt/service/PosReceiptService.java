@@ -45,8 +45,16 @@ public class PosReceiptService {
         if (request == null || userInfo == null || userInfo.getShopId() == null)
             throw new IllegalArgumentException("Receipt and shop are required");
         try {
-            return stockRequests.execute(userInfo.getShopId(), request.getRequestId(), "POS",
+            ReceiptResponse result = stockRequests.execute(userInfo.getShopId(), request.getRequestId(), "POS",
                     request, ReceiptResponse.class, () -> createReceiptOnce(request, userInfo));
+            // Cached checkout responses retain request identity, but cannot resurrect a voided sale.
+            if (result != null && result.getReceiptNo() != null) {
+                receiptRepository.findByReceiptNoAndShopId(result.getReceiptNo(), userInfo.getShopId())
+                        .filter(r -> "VOIDED".equals(r.getStatus()))
+                        .ifPresent(r -> { throw new ReceiptVoidException(org.springframework.http.HttpStatus.CONFLICT,
+                                "RECEIPT_ALREADY_VOIDED", "This checkout request belongs to a voided receipt; use receipt history"); });
+            }
+            return result;
         } catch (ReceiptPricingException rejected) {
             rejected.observeTransactionCompletion();
             throw rejected;
@@ -297,6 +305,60 @@ public class PosReceiptService {
         return toListResponse(receipt);
     }
 
+    @Transactional
+    public ReceiptListResponse voidReceipt(String receiptNo, AuthenticatedUserInfo actor) {
+        if (actor == null || actor.getShopId() == null || (actor.getUserId() == null && actor.getStaffAccountId() == null))
+            throw new ReceiptVoidException(org.springframework.http.HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication required");
+        if (!List.of("ADMIN", "OWNER").contains(String.valueOf(actor.getRole())))
+            throw new ReceiptVoidException(org.springframework.http.HttpStatus.FORBIDDEN, "RECEIPT_VOID_FORBIDDEN", "Only ADMIN or OWNER accounts may void receipts");
+        if (receiptNo == null || receiptNo.isBlank())
+            throw new ReceiptVoidException(org.springframework.http.HttpStatus.BAD_REQUEST, "INVALID_RECEIPT_NUMBER", "Receipt number required");
+        stockRequests.lockShop(actor.getShopId());
+        PosReceipt receipt = receiptRepository.findForVoid(receiptNo.trim(), actor.getShopId())
+                .orElseThrow(() -> new ReceiptVoidException(org.springframework.http.HttpStatus.NOT_FOUND,
+                        "RECEIPT_NOT_FOUND", "Receipt not found in this shop"));
+        if ("VOIDED".equals(receipt.getStatus())) return toListResponse(receipt);
+        if (!"COMPLETED".equals(receipt.getStatus()))
+            throw new ReceiptVoidException(org.springframework.http.HttpStatus.CONFLICT, "INVALID_RECEIPT_STATUS", "Only COMPLETED receipts may be voided");
+        factoryStock.assertReceiptVoidAllowed(receipt);
+        var quantities = new java.util.TreeMap<Long, BigDecimal>();
+        if (receipt.getItems() == null || receipt.getItems().isEmpty())
+            throw reversalFailed("Receipt has no stock items; manual reconciliation required");
+        for (PosReceiptItem item : receipt.getItems()) {
+            Long id;
+            try { id = Long.valueOf(item.getProductId()); }
+            catch (RuntimeException invalid) { throw reversalFailed("Receipt contains an invalid product reference"); }
+            if (id <= 0 || item.getQty() == null || item.getQty().signum() <= 0 || item.getQty().stripTrailingZeros().scale() > 2)
+                throw new ReceiptVoidException(org.springframework.http.HttpStatus.CONFLICT, "INVALID_REVERSAL_QUANTITY", "Receipt contains an invalid stock quantity");
+            quantities.merge(id, item.getQty(), BigDecimal::add);
+        }
+        // TreeMap order matches checkout's product row lock order under the shop lock.
+        var products = new java.util.ArrayList<Product>();
+        for (Long id : quantities.keySet()) {
+            Product product = productRepository.findByIdAndShopIdForUpdate(id, actor.getShopId())
+                    .orElseThrow(() -> reversalFailed("Receipt product no longer exists in this shop"));
+            if (factoryStock.mapped(product) || factoryStock.hasFactorySaleHistory(product))
+                throw new ReceiptVoidException(org.springframework.http.HttpStatus.CONFLICT, "FACTORY_REVERSAL_NOT_SUPPORTED", "Factory receipt reversal requires warehouse reconciliation");
+            if (product.getDeletedAt() != null || receipt.getCreatedAtUtc() == null || product.getStockTrackingStartedAt() == null
+                    || receipt.getCreatedAtUtc().isBefore(product.getStockTrackingStartedAt()))
+                throw reversalFailed("Deleted or pre-tracking product sale requires manual reconciliation");
+            products.add(product);
+        }
+        for (Product product : products)
+            stockService.reverseSale(product, quantities.get(product.getId()), "VOID:" + receipt.getReceiptNo(), "Receipt cancelled");
+        receipt.setStatus("VOIDED");
+        receipt.setVoidedAt(java.time.Instant.now());
+        receipt.setVoidedByUserId(actor.getUserId());
+        receipt.setVoidedByStaffId(actor.getStaffAccountId());
+        receipt.setVoidReason("Receipt cancelled");
+        receiptRepository.flush();
+        return toListResponse(receipt);
+    }
+
+    private static ReceiptVoidException reversalFailed(String message) {
+        return new ReceiptVoidException(org.springframework.http.HttpStatus.CONFLICT, "STOCK_REVERSAL_FAILED", message);
+    }
+
     private ReceiptListResponse toListResponse(PosReceipt receipt) {
         return ReceiptListResponse.builder()
                 .id(receipt.getId())
@@ -325,6 +387,10 @@ public class PosReceiptService {
                 .createdByName(receipt.getCreatedByName())
                 .createdByRole(receipt.getCreatedByRole())
 
+                .voidedAt(receipt.getVoidedAt())
+                .voidedByUserId(receipt.getVoidedByUserId())
+                .voidedByStaffId(receipt.getVoidedByStaffId())
+                .voidReason(receipt.getVoidReason())
                 .status(receipt.getStatus())
                 .createdAt(receipt.createdAtValue())
 

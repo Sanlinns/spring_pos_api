@@ -82,6 +82,8 @@ class StockIntegrationTest {
 
     @BeforeEach void login() {
         jdbc.execute("CREATE TABLE IF NOT EXISTS pos_price_override_permissions(shop_id BIGINT NOT NULL,staff_id BIGINT,user_id BIGINT,allowed BOOLEAN NOT NULL,granted_by_user_id BIGINT NOT NULL,updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),UNIQUE(shop_id,staff_id),UNIQUE(shop_id,user_id))");
+        // This JDBC-only fixture is outside Hibernate create-drop; isolate grants between tests/runs.
+        jdbc.execute("TRUNCATE TABLE pos_price_override_permissions");
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken("stock-test", "n/a"));
         when(accounts.resolve(org.mockito.ArgumentMatchers.any())).thenReturn(context(10L));
         when(accounts.requireOwner(org.mockito.ArgumentMatchers.any())).thenReturn(context(10L));
@@ -568,6 +570,69 @@ class StockIntegrationTest {
         assertThatThrownBy(()->checkout(totalSale(p,"5000"))).hasMessageContaining("403");
         assertThat(movements.findAll().stream().filter(m->m.getProductId().equals(p.getId())&&m.getOperation().equals("SALE")).count()).isEqualTo(1);
     }
+    private AuthenticatedUserInfo voidActor() {
+        return AuthenticatedUserInfo.builder().shopId(10L).userId(1L).role("ADMIN").build();
+    }
+    @Test void concurrentVoidRestoresFractionalAggregatedStockExactlyOnceAndBlocksCheckoutReplay() throws Exception {
+        Product p=weightProduct("20.00");
+        var request=weightSale(p,"0.50");
+        request.setItems(List.of(request.getItems().getFirst(),ReceiptItemRequest.builder()
+                .productId(p.getId().toString()).qty(new BigDecimal("0.10")).build()));
+        var receipt=checkout(request);
+        try(ExecutorService pool=Executors.newFixedThreadPool(2)) {
+            CountDownLatch go=new CountDownLatch(1);
+            Callable<String> task=()->{go.await();return pos.voidReceipt(receipt.getReceiptNo(),voidActor()).getStatus();};
+            var a=pool.submit(task);var b=pool.submit(task);go.countDown();
+            assertThat(a.get(20,TimeUnit.SECONDS)).isEqualTo("VOIDED");
+            assertThat(b.get(20,TimeUnit.SECONDS)).isEqualTo("VOIDED");
+        }
+        var stored=products.findById(p.getId()).orElseThrow();
+        assertThat(stored.getProductQuantityAmount()).isEqualByComparingTo("20");
+        assertThat(stored.getSoldQuantity()).isZero();
+        assertThat(stored.getTotalStock()).isEqualByComparingTo("20");
+        var reversals=movements.findAll().stream().filter(m->m.getProductId().equals(p.getId()) && m.getOperation().equals("SALE_REVERSAL")).toList();
+        assertThat(reversals).hasSize(1);
+        assertThat(reversals.getFirst().getQuantityDelta()).isEqualByComparingTo("0.60");
+        assertThatThrownBy(()->checkout(request)).hasMessageContaining("voided receipt");
+        assertThat(requests.findByShopIdAndRequestKey(10L,request.getRequestId())).isPresent();
+        var history=pos.getReceiptByNo(receipt.getReceiptNo(),voidActor());
+        assertThat(history.getStatus()).isEqualTo("VOIDED");
+        assertThat(history.getVoidedByUserId()).isEqualTo(1L);
+        assertThat(history.getItems()).hasSize(2);
+    }
+    @Test void missingProductRollsBackVoidWithoutTouchingOtherStock() {
+        Product p=weightProduct("20"); var request=weightSale(p,"0.50");var result=checkout(request);
+        new TransactionTemplate(transactions).executeWithoutResult(tx->{
+            var receipt=receipts.findForVoid(result.getReceiptNo(),10L).orElseThrow();
+            receipt.addItem(com.binhlaig.pos.receipt.entity.PosReceiptItem.builder().productId("999999999")
+                    .productName("Missing legacy product").qty(BigDecimal.ONE).build());
+            receipts.saveAndFlush(receipt);
+        });
+        assertThatThrownBy(()->pos.voidReceipt(result.getReceiptNo(),voidActor())).hasMessageContaining("no longer exists");
+        assertThat(products.findById(p.getId()).orElseThrow().getProductQuantityAmount()).isEqualByComparingTo("19.50");
+        assertThat(receipts.findById(result.getId()).orElseThrow().getStatus()).isEqualTo("COMPLETED");
+        assertThat(movements.findAll().stream().filter(m->m.getReference().equals("VOID:"+result.getReceiptNo()))).isEmpty();
+    }
+
+    @Test void secondItemReversalFailureRollsBackFirstProductMovementAndReceipt() {
+        Product first=weightProduct("20"); Product second=weightProduct("20");
+        var request=weightSale(first,"0.50");
+        request.setItems(List.of(request.getItems().getFirst(),ReceiptItemRequest.builder()
+                .productId(second.getId().toString()).qty(new BigDecimal("0.50")).build()));
+        var receipt=checkout(request);
+        // Simulate legacy/inconsistent sold counters on the second product.
+        new TransactionTemplate(transactions).executeWithoutResult(tx->{
+            var p=products.findByIdAndShopIdForUpdate(second.getId(),10L).orElseThrow();
+            p.setSoldQuantity(BigDecimal.ZERO);p.setStockCorrection(new BigDecimal("-0.50"));
+            products.saveAndFlush(p);
+        });
+        assertThatThrownBy(()->pos.voidReceipt(receipt.getReceiptNo(),voidActor())).hasMessageContaining("inconsistent");
+        assertThat(products.findById(first.getId()).orElseThrow().getProductQuantityAmount()).isEqualByComparingTo("19.50");
+        assertThat(products.findById(first.getId()).orElseThrow().getSoldQuantity()).isEqualByComparingTo("0.50");
+        assertThat(receipts.findById(receipt.getId()).orElseThrow().getStatus()).isEqualTo("COMPLETED");
+        assertThat(movements.findAll().stream().filter(m->m.getReference().equals("VOID:"+receipt.getReceiptNo()))).isEmpty();
+    }
+
     private com.binhlaig.pos.auth.AccountContextService.Context context(Long shopId) {
         return new com.binhlaig.pos.auth.AccountContextService.Context(
                 new com.binhlaig.pos.auth.AccountPrincipal(com.binhlaig.pos.auth.AccountPrincipal.AccountType.USER,1L,shopId,java.util.UUID.randomUUID()),

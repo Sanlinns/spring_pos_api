@@ -40,6 +40,10 @@ public class ReceiptListResponse {
     private String createdByName;
     private String createdByRole;
 
+    private java.time.Instant voidedAt;
+    private Long voidedByUserId;
+    private Long voidedByStaffId;
+    private String voidReason;
     private String status;
     private String createdAt;
 

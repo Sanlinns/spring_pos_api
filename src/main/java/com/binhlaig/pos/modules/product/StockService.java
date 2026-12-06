@@ -66,6 +66,35 @@ public class StockService {
         record(product, "SALE", before, amount.negate(), reference, null);
     }
 
+    /** Caller holds the shop advisory lock and the product write lock. */
+    public void reverseSale(Product product, BigDecimal amount, String reference, String reason) {
+        if (factoryStock.mapped(product))
+            throw reversal("FACTORY_REVERSAL_NOT_SUPPORTED", "Factory stock reversal requires warehouse reconciliation");
+        try { quantity(amount); }
+        catch (ResponseStatusException invalid) { throw reversal("INVALID_REVERSAL_QUANTITY", "Invalid stock reversal quantity"); }
+        if (amount.signum() <= 0) throw reversal("INVALID_REVERSAL_QUANTITY", "Stock reversal quantity must be positive");
+        if (reference == null || reference.isBlank() || reference.length() > 160 || reason == null || reason.isBlank() || reason.length() > 500)
+            throw reversal("STOCK_REVERSAL_FAILED", "Valid reversal reference and reason required");
+        BigDecimal before = product.getProductQuantityAmount();
+        if (product.getDeletedAt() != null || before == null || product.getTotalStock() == null
+                || product.getSoldQuantity() == null || product.getStockCorrection() == null
+                || product.getOpeningBalance() == null || product.getHistoricalSoldQuantity() == null
+                || product.getOpeningBalance().signum() < 0 || product.getTotalStock().compareTo(product.getOpeningBalance()) < 0
+                || product.getHistoricalSoldQuantity().signum() < 0 || before.signum() < 0
+                || product.getSoldQuantity().compareTo(amount) < 0
+                || product.getTotalStock().subtract(product.getSoldQuantity()).add(product.getStockCorrection()).compareTo(before) != 0)
+            throw reversal("STOCK_REVERSAL_FAILED", "Stock accounting is inconsistent; manual reconciliation required");
+        try { checkRemaining(before.add(amount)); }
+        catch (ResponseStatusException invalid) { throw reversal("STOCK_REVERSAL_FAILED", "Restored stock exceeds supported quantity"); }
+        product.setSoldQuantity(product.getSoldQuantity().subtract(amount));
+        product.setProductQuantityAmount(before.add(amount));
+        record(product, "SALE_REVERSAL", before, amount, reference, reason);
+    }
+
+    private com.binhlaig.pos.receipt.service.ReceiptVoidException reversal(String code, String message) {
+        return new com.binhlaig.pos.receipt.service.ReceiptVoidException(HttpStatus.CONFLICT, code, message);
+    }
+
     private void rejectFactoryQuantityEdit(Product product) {
         if(factoryStock.mapped(product)) throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "Factory stock is maintained by its warehouse ledger; product quantity edits cannot adjust it");

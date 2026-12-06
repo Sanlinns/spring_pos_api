@@ -60,6 +60,17 @@ public class PosReceiptController {
         return receiptService.getReceiptByNo(receiptNo, userInfo);
     }
 
+    @DeleteMapping("/{receiptNo}")
+    @PreAuthorize("hasAnyRole('ADMIN','OWNER')")
+    public ReceiptListResponse voidReceipt(@PathVariable String receiptNo, Authentication authentication) {
+        AuthenticatedUserInfo actor = getLoginUserInfo(authentication);
+        if (!List.of("ADMIN", "OWNER").contains(actor.getRole()))
+            throw new com.binhlaig.pos.receipt.service.ReceiptVoidException(
+                    org.springframework.http.HttpStatus.FORBIDDEN, "RECEIPT_VOID_FORBIDDEN", "Only ADMIN or OWNER accounts may void receipts");
+        shopFeatureService.requireFeature(actor.getShopId(), actor.getShopCode(), FeatureKey.RECEIPTS);
+        return receiptService.voidReceipt(receiptNo, actor);
+    }
+
     private AuthenticatedUserInfo getLoginUserInfo(Authentication authentication) {
         var user = accounts.resolve(authentication);
 

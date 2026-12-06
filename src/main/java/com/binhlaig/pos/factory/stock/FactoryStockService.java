@@ -14,6 +14,29 @@ import java.math.BigDecimal;
 public class FactoryStockService {
     private final JdbcTemplate db;
 
+    /** Finance closes use their stored timezone; never reinterpret an already closed date. */
+    public void assertReceiptVoidAllowed(com.binhlaig.pos.receipt.entity.PosReceipt receipt) {
+        boolean closed = Boolean.TRUE.equals(db.queryForObject("""
+                select exists(select 1 from factory_finance_closes c where c.shop_id=?
+                  and c.period_type='DAY' and c.period_start =
+                  case when cast(? as timestamptz) is not null
+                    then (cast(? as timestamptz) at time zone c.timezone)::date
+                    else cast(? as timestamp)::date end)
+                """, Boolean.class, receipt.getShopId(), receipt.getCreatedAtUtc() == null ? null : receipt.getCreatedAtUtc().toString(),
+                receipt.getCreatedAtUtc() == null ? null : receipt.getCreatedAtUtc().toString(), receipt.getCreatedAt()));
+        if (closed) throw new com.binhlaig.pos.receipt.service.ReceiptVoidException(HttpStatus.CONFLICT,
+                "ACCOUNTING_PERIOD_CLOSED", "Receipt date belongs to a closed accounting period");
+        if (Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from shops where id=? and business_type='FACTORY')",
+                Boolean.class, receipt.getShopId())))
+            throw new com.binhlaig.pos.receipt.service.ReceiptVoidException(HttpStatus.CONFLICT,
+                    "FACTORY_REVERSAL_NOT_SUPPORTED", "Factory receipts require warehouse reconciliation");
+    }
+
+    public boolean hasFactorySaleHistory(Product product) {
+        return Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from factory_sale_movements where shop_id=? and product_id=?)",
+                Boolean.class, product.getShopId(), product.getId()));
+    }
+
     public boolean mapped(Product product) {
         return Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from factory_pos_mappings where shop_id=? and product_id=?)", Boolean.class, product.getShopId(), product.getId()));
     }

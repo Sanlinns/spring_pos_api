@@ -36,6 +36,14 @@ public class GlobalExceptionHandler {
         return response;
     }
 
+    @ExceptionHandler(com.binhlaig.pos.receipt.service.ReceiptVoidException.class)
+    public ResponseEntity<?> handleReceiptVoid(com.binhlaig.pos.receipt.service.ReceiptVoidException ex, HttpServletRequest request) {
+        var response = error(HttpStatus.valueOf(ex.getStatusCode().value()), ex.getCode(), ex.getReason(), request);
+        response.getBody().put("code", ex.getCode());
+        response.getBody().put("status", ex.getStatusCode().value());
+        return response;
+    }
+
     @ExceptionHandler(FeatureDisabledException.class)
     public ResponseEntity<?> handleFeatureDisabled(FeatureDisabledException ex, HttpServletRequest request) {
         return error(HttpStatus.FORBIDDEN, "FEATURE_DISABLED", "This feature is disabled for your shop plan.", request);
@@ -53,6 +61,11 @@ public class GlobalExceptionHandler {
         if (isCheckout(request)) return uncertainCheckout(HttpStatus.CONFLICT, "CONCURRENT_UPDATE", request);
         return error(HttpStatus.CONFLICT, "CONCURRENT_UPDATE",
                 "The order changed concurrently; refresh it before retrying", request);
+    }
+
+    @ExceptionHandler(org.springframework.security.access.AccessDeniedException.class)
+    public ResponseEntity<?> handleAccessDenied(org.springframework.security.access.AccessDeniedException ex, HttpServletRequest request) {
+        return error(HttpStatus.FORBIDDEN, "FORBIDDEN", "Insufficient permissions", request);
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
@@ -74,6 +87,8 @@ public class GlobalExceptionHandler {
     public ResponseEntity<?> handleRuntime(RuntimeException ex, HttpServletRequest request) {
         log.warn("Request failed: path={}", request.getRequestURI(), ex);
         if (isCheckout(request)) return uncertainCheckout(HttpStatus.SERVICE_UNAVAILABLE, "CHECKOUT_OUTCOME_UNKNOWN", request);
+        if ("DELETE".equals(request.getMethod()) && request.getRequestURI().contains("/api/pos/receipts/"))
+            return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_SERVER_ERROR", "Unable to cancel receipt", request);
         return error(HttpStatus.BAD_REQUEST, "BAD_REQUEST", safeMessage(ex), request);
     }
 
@@ -94,6 +109,8 @@ public class GlobalExceptionHandler {
     private ResponseEntity<Map<String, Object>> error(HttpStatus status, String error, String message, HttpServletRequest request) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("timestamp", OffsetDateTime.now(java.time.ZoneOffset.UTC).toString());
+        body.put("status", status.value());
+        body.put("code", error);
         body.put("error", error);
         body.put("message", message);
         body.put("path", request.getRequestURI());

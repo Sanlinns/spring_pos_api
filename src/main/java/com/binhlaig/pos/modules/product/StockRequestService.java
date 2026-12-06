@@ -21,6 +21,12 @@ public class StockRequestService {
     private final StockRequestRepository repository;
     private final ObjectMapper mapper;
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockShop(Long shopId) {
+        entityManager.createNativeQuery("select 1 from pg_advisory_xact_lock(:shop)")
+                .setParameter("shop", shopId).getSingleResult();
+    }
+
     /** Called after execute() acquires the shop/request locks; cart order never determines row lock order. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void lockProducts(Long shopId, java.util.Collection<Long> productIds) {
@@ -41,8 +47,7 @@ public class StockRequestService {
         }
         // Global per-shop order: shop advisory lock, request lock, product/balance rows.
         // Shared with Receiving; serializes arbitrary cart order across API instances.
-        entityManager.createNativeQuery("select 1 from pg_advisory_xact_lock(:shop)")
-                .setParameter("shop", shopId).getSingleResult();
+        lockShop(shopId);
         // Serializes retries even before a row exists; released on commit/rollback.
         entityManager.createNativeQuery("select 1 from pg_advisory_xact_lock(hashtextextended(:key, 0))")
                 .setParameter("key", "stock-request:" + shopId + ":" + requestId).getSingleResult();

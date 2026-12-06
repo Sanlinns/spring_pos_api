@@ -202,6 +202,15 @@ public class PosReceipt {
     @Column(name = "created_at")
     private LocalDateTime createdAt;
 
+    @Column(name = "voided_at", columnDefinition = "timestamptz")
+    private Instant voidedAt;
+    @Column(name = "voided_by_user_id")
+    private Long voidedByUserId;
+    @Column(name = "voided_by_staff_id")
+    private Long voidedByStaffId;
+    @Column(name = "void_reason", length = 500)
+    private String voidReason;
+
     @Column(name = "created_at_utc", columnDefinition = "timestamptz")
     @com.fasterxml.jackson.annotation.JsonIgnore
     private Instant createdAtUtc;

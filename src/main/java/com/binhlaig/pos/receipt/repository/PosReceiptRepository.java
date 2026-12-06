@@ -19,6 +19,10 @@ public interface PosReceiptRepository extends JpaRepository<PosReceipt, Long> {
     long countEventsDuring(Long shopId, java.time.Instant start, java.time.Instant end,
                            LocalDateTime legacyStart, LocalDateTime legacyEnd);
 
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select r from PosReceipt r where r.receiptNo = :receiptNo and r.shopId = :shopId")
+    Optional<PosReceipt> findForVoid(String receiptNo, Long shopId);
+
     Optional<PosReceipt> findByReceiptNo(String receiptNo);
 
     Optional<PosReceipt> findByReceiptNoAndShopId(String receiptNo, Long shopId);
