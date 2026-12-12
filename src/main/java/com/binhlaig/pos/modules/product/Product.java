@@ -40,6 +40,10 @@ public class Product {
     @Column(name = "product_price", nullable = false, precision = 12, scale = 2)
     private BigDecimal productPrice;
 
+    // NULL means legacy/opening valuation is unknown; never infer cost from selling price.
+    @Column(name = "average_inventory_cost", precision = 24, scale = 8)
+    private BigDecimal averageInventoryCost;
+
     @Column(name = "product_quantity_amount", nullable = false, precision = 12, scale = 2)
     private BigDecimal productQuantityAmount;
 

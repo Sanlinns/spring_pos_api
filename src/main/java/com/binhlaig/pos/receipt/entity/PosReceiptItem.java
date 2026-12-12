@@ -72,6 +72,13 @@ public class PosReceiptItem {
     @Column(name = "line_total", nullable = false, precision = 15, scale = 2)
     private BigDecimal lineTotal;
 
+    @Column(name = "unit_cost_at_sale", precision = 24, scale = 8)
+    private BigDecimal unitCostAtSale;
+    @Column(name = "cost_of_goods_sold", precision = 38, scale = 8)
+    private BigDecimal costOfGoodsSold;
+    @Column(name = "gross_profit", precision = 38, scale = 8)
+    private BigDecimal grossProfit;
+
     @PrePersist
     void prePersist() {
         if (qty == null) throw new IllegalArgumentException("qty is required");

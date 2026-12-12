@@ -18,6 +18,11 @@ import java.util.*;
 @Slf4j
 public class GlobalExceptionHandler {
 
+    @ExceptionHandler(com.binhlaig.pos.modules.purchase.PurchaseException.class)
+    public ResponseEntity<?> handlePurchase(com.binhlaig.pos.modules.purchase.PurchaseException ex, HttpServletRequest request) {
+        return error(HttpStatus.valueOf(ex.getStatusCode().value()), ex.getCode(), ex.getReason(), request);
+    }
+
     @ExceptionHandler(com.binhlaig.pos.receipt.service.ReceiptPricingException.class)
     public ResponseEntity<?> handleReceiptPricing(com.binhlaig.pos.receipt.service.ReceiptPricingException ex, HttpServletRequest request) {
         var response = error(HttpStatus.valueOf(ex.getStatusCode().value()), ex.getCode(), ex.getReason(), request);
@@ -86,6 +91,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(RuntimeException.class)
     public ResponseEntity<?> handleRuntime(RuntimeException ex, HttpServletRequest request) {
         log.warn("Request failed: path={}", request.getRequestURI(), ex);
+        if (isPurchase(request)) return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_SERVER_ERROR", "Unexpected purchase operation failure", request);
         if (isCheckout(request)) return uncertainCheckout(HttpStatus.SERVICE_UNAVAILABLE, "CHECKOUT_OUTCOME_UNKNOWN", request);
         if ("DELETE".equals(request.getMethod()) && request.getRequestURI().contains("/api/pos/receipts/"))
             return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_SERVER_ERROR", "Unable to cancel receipt", request);
@@ -125,6 +131,18 @@ public class GlobalExceptionHandler {
     private boolean isCheckout(HttpServletRequest request) {
         return "POST".equalsIgnoreCase(request.getMethod())
                 && (request.getContextPath() + "/api/pos/receipts").equals(request.getRequestURI());
+    }
+
+    private boolean isPurchase(HttpServletRequest request) {
+        String path=request.getRequestURI().substring(request.getContextPath().length());
+        return path.startsWith("/api/purchases") || path.startsWith("/api/suppliers");
+    }
+
+    @ExceptionHandler({org.springframework.http.converter.HttpMessageNotReadableException.class,
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class,
+            org.springframework.web.bind.MissingServletRequestParameterException.class})
+    public ResponseEntity<?> handleMalformedRequest(Exception ex, HttpServletRequest request) {
+        return error(HttpStatus.BAD_REQUEST,"INVALID_REQUEST","Malformed JSON or invalid request parameter",request);
     }
 
     private ResponseEntity<?> uncertainCheckout(HttpStatus status, String code, HttpServletRequest request) {

@@ -255,7 +255,12 @@ public class SecurityConfig {
                                         com.binhlaig.pos.calendar.CalendarEntrySecurityError.unauthorized(
                                                 req, res, "UNAUTHORIZED", "Unauthorized");
                                     } else {
-                                        res.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Unauthorized");
+                                        if (req.getRequestURI().startsWith(req.getContextPath()+"/api/purchases")
+                                                || req.getRequestURI().startsWith(req.getContextPath()+"/api/suppliers")) {
+                                            res.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                                            res.setContentType("application/json");
+                                            res.getWriter().write("{\"status\":401,\"code\":\"UNAUTHORIZED\",\"message\":\"Authentication required\"}");
+                                        } else res.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Unauthorized");
                                     }
                                 }
                         )

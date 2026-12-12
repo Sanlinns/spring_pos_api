@@ -11,6 +11,11 @@ import java.time.Instant;
 public class StockMovement {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+    private Long shopId;
+    private Long purchaseId;
+    @Column(precision = 24, scale = 8) private BigDecimal unitCost;
+    private Long createdBy;
+    private java.util.UUID requestId;
     @Column(nullable = false) private Long productId;
     @Column(nullable = false, length = 32) private String operation;
     @Column(nullable = false, precision = 19, scale = 2) private BigDecimal quantityDelta;

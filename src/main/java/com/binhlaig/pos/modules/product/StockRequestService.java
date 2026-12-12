@@ -56,7 +56,7 @@ public class StockRequestService {
             String legacyFingerprint = fingerprint(json);
             // POS money and quantity spelling (7500 vs 7500.00) must not change payment identity.
             // Keep accepting the original raw fingerprint for requests completed before this change.
-            String fingerprint = "POS".equals(channel) ? fingerprint(normalize(mapper.reader()
+            String fingerprint = ("POS".equals(channel) || channel.startsWith("PURCHASE_")) ? fingerprint(normalize(mapper.reader()
                     .with(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                     .readTree(json)).toString()) : legacyFingerprint;
             var existing = repository.findByShopIdAndRequestKey(shopId, requestId);
@@ -67,9 +67,15 @@ public class StockRequestService {
                     throw new ResponseStatusException(HttpStatus.CONFLICT,
                             "requestId already used for a different operation or payload");
                 }
+                if (channel.startsWith("PURCHASE_")) return mapper.readerFor(responseType)
+                        .with(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                        .readValue(old.getResponseJson());
                 return mapper.readValue(old.getResponseJson(), responseType);
             }
             T result = action.get();
+            if (channel.startsWith("PURCHASE_")) result = mapper.readerFor(responseType)
+                    .with(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                    .readValue(mapper.writeValueAsString(result));
             StockRequest record = new StockRequest();
             record.setShopId(shopId);
             record.setRequestKey(requestId);

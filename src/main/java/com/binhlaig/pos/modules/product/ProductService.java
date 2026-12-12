@@ -335,6 +335,7 @@ public class ProductService {
         Product p = lockProductForCurrentShop(id, currentShopId);
 
         if (unit != null) {
+            if (!java.util.Objects.equals(p.getUnit(), validateUnit(unit))) p.setAverageInventoryCost(null);
             p.setUnit(validateUnit(unit));
         }
 

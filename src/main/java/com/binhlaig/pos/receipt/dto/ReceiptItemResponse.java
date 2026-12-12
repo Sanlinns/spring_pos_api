@@ -31,4 +31,7 @@ public class ReceiptItemResponse {
     private BigDecimal discountPercent;
     private Boolean taxable;
     private BigDecimal lineTotal;
+    private BigDecimal unitCostAtSale;
+    private BigDecimal costOfGoodsSold;
+    private BigDecimal grossProfit;
 }

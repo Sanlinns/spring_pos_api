@@ -252,6 +252,7 @@ public class PosReceiptService {
                 .discountPercent(discount)
                 .taxable(taxable)
                 .lineTotal(lineTotal)
+                .unitCostAtSale(product.getAverageInventoryCost())
                 .build();
     }
 
@@ -428,6 +429,9 @@ public class PosReceiptService {
                 .discountPercent(nullToZero(item.getDiscountPercent()))
                 .taxable(item.getTaxable())
                 .lineTotal(nullToZero(item.getLineTotal()))
+                .unitCostAtSale(item.getUnitCostAtSale())
+                .costOfGoodsSold(item.getCostOfGoodsSold())
+                .grossProfit(item.getGrossProfit())
                 .build();
     }
 
@@ -444,6 +448,19 @@ public class PosReceiptService {
         if (discount.signum() != 0 && !List.of("OWNER", "ADMIN", "ROLE_OWNER", "ROLE_ADMIN").contains(String.valueOf(user.getRole())))
             throw new IllegalArgumentException("Only owners/admins may authorize receipt discounts");
         BigDecimal factor = BigDecimal.ONE.subtract(discount.movePointLeft(2));
+        // Receipt-level discount allocation conserves actual net revenue, excluding sales tax.
+        BigDecimal cumulative = BigDecimal.ZERO, allocatedRevenue = BigDecimal.ZERO;
+        for (PosReceiptItem item : receipt.getItems()) {
+            cumulative = cumulative.add(item.getLineTotal());
+            BigDecimal target = round(cumulative.multiply(factor));
+            BigDecimal revenue = target.subtract(allocatedRevenue);
+            allocatedRevenue = target;
+            if (item.getUnitCostAtSale() != null) {
+                BigDecimal cogs = item.getQty().multiply(item.getUnitCostAtSale()).setScale(8, java.math.RoundingMode.HALF_UP);
+                item.setCostOfGoodsSold(cogs);
+                item.setGrossProfit(revenue.subtract(cogs));
+            }
+        }
         // No tax configuration existed in the POS service. Explicit server configuration replaces client authority.
         BigDecimal rate = taxRate(user.getShopId());
         BigDecimal taxable = receipt.getItems().stream().filter(i -> Boolean.TRUE.equals(i.getTaxable()))

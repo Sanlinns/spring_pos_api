@@ -40,7 +40,28 @@ public class StockService {
         checkRemaining(before.add(amount));
         product.setTotalStock(product.getTotalStock().add(amount));
         product.setProductQuantityAmount(before.add(amount));
+        // Unpriced manual replenishment makes the combined inventory valuation unknown.
+        product.setAverageInventoryCost(null);
         record(product, "ADD_STOCK", before, amount, reference, reason);
+    }
+
+    /** Caller owns the shop advisory lock and product row lock in the purchase transaction. */
+    public void receivePurchase(Product product, BigDecimal amount, BigDecimal unitCost, Long shopId,
+                                Long purchaseId, Long actorId, java.util.UUID requestId) {
+        rejectFactoryQuantityEdit(product);
+        if(!shopId.equals(product.getShopId())) throw bad("Product not found in this shop");
+        amount=quantity(amount);
+        if(amount.signum()<=0) throw bad("Purchase quantity must be positive");
+        BigDecimal before=product.getProductQuantityAmount();
+        checkRemaining(before.add(amount));
+        product.setTotalStock(product.getTotalStock().add(amount));
+        product.setProductQuantityAmount(before.add(amount));
+        StockMovement movement=new StockMovement();
+        movement.setProductId(product.getId()); movement.setShopId(shopId); movement.setPurchaseId(purchaseId);
+        movement.setOperation("PURCHASE_IN"); movement.setQuantityDelta(amount);
+        movement.setBalanceBefore(before); movement.setBalanceAfter(before.add(amount));
+        movement.setUnitCost(unitCost); movement.setCreatedBy(actorId); movement.setRequestId(requestId);
+        movement.setReference("PURCHASE:"+purchaseId); movements.save(movement);
     }
 
     public void correct(Product product, BigDecimal delta, String reference, String reason) {
@@ -52,6 +73,7 @@ public class StockService {
         checkRemaining(before.add(delta));
         product.setStockCorrection(product.getStockCorrection().add(delta));
         product.setProductQuantityAmount(before.add(delta));
+        if(delta.signum()>0) product.setAverageInventoryCost(null);
         record(product, "STOCK_CORRECTION", before, delta, reference, reason);
     }
 
@@ -88,6 +110,9 @@ public class StockService {
         catch (ResponseStatusException invalid) { throw reversal("STOCK_REVERSAL_FAILED", "Restored stock exceeds supported quantity"); }
         product.setSoldQuantity(product.getSoldQuantity().subtract(amount));
         product.setProductQuantityAmount(before.add(amount));
+        // The historical receipt may have a different cost from today's average.
+        // Require reviewed revaluation instead of inventing the restored inventory value.
+        product.setAverageInventoryCost(null);
         record(product, "SALE_REVERSAL", before, amount, reference, reason);
     }
 
