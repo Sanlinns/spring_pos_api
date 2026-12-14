@@ -10,7 +10,17 @@ public final class PurchaseDtos {
     private PurchaseDtos() {}
     public enum Status { DRAFT, CONFIRMED, CANCELLED, PARTIALLY_RETURNED, RETURNED }
     public enum PaymentStatus { UNPAID, PARTIAL, PAID }
-    public enum CalculationMode { UNIT_COST, TOTAL_PRICE }
+    public enum CalculationMode {
+        UNIT_COST, TOTAL_PRICE;
+        @com.fasterxml.jackson.annotation.JsonCreator
+        public static CalculationMode parse(String value) {
+            return switch(value) {
+                case "UNIT", "UNIT_COST" -> UNIT_COST;
+                case "TOTAL", "TOTAL_PRICE" -> TOTAL_PRICE;
+                default -> throw new IllegalArgumentException("Unknown calculationMode");
+            };
+        }
+    }
     public enum PaymentMethod { CASH, MOBILE_PAY, BANK_TRANSFER }
     public record Item(@NotNull @Positive Long productId, @NotNull BigDecimal quantity,
                        @NotBlank @Size(max=30) String purchaseUnit, @NotNull CalculationMode calculationMode,
@@ -34,4 +44,15 @@ public final class PurchaseDtos {
                               @NotNull BigDecimal averageCost, @NotBlank @Size(max=500) String reason) {}
     public record Conversion(@NotBlank String requestId, @NotBlank @Size(max=30) String purchaseUnit,
                              @NotNull BigDecimal factor) {}
+    public record ReturnItem(@NotNull @Positive Long purchaseItemId, @NotNull @Positive BigDecimal stockQuantity) {}
+    public record ReturnGoods(@NotBlank String requestId, @NotNull Long version,
+                              @NotBlank @Size(max=500) String reason, LocalDate returnDate,
+                              @NotNull BigDecimal supplierCreditAmount,
+                              @NotEmpty @Size(max=200) List<@NotNull @Valid ReturnItem> items) {}
+    public record Reverse(@NotBlank String requestId, @NotNull Long version,
+                          @NotBlank @Size(max=500) String reason, LocalDate returnDate,
+                          @NotNull BigDecimal expectedCreditAmount) {}
+    public record Refund(@NotBlank String requestId, @NotNull PaymentMethod paymentMethod,
+                         @NotNull @Positive BigDecimal amount, LocalDate refundDate,
+                         @Size(max=160) String paymentReference, @NotBlank @Size(max=500) String reason) {}
 }

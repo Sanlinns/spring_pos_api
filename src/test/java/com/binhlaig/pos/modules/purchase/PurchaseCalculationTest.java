@@ -9,6 +9,13 @@ import static org.assertj.core.api.Assertions.*;
 import static com.binhlaig.pos.modules.purchase.PurchaseCalculation.*;
 
 class PurchaseCalculationTest {
+    @Test void unitAndTotalAliasesKeepCanonicalWireModes() throws Exception {
+        var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+        assertThat(mapper.readValue("\"UNIT\"",PurchaseDtos.CalculationMode.class)).isEqualTo(PurchaseDtos.CalculationMode.UNIT_COST);
+        assertThat(mapper.readValue("\"TOTAL\"",PurchaseDtos.CalculationMode.class)).isEqualTo(PurchaseDtos.CalculationMode.TOTAL_PRICE);
+        assertThat(mapper.writeValueAsString(PurchaseDtos.CalculationMode.TOTAL_PRICE)).isEqualTo("\"TOTAL_PRICE\"");
+        assertThatThrownBy(()->mapper.readValue("\"UNKNOWN\"",PurchaseDtos.CalculationMode.class)).isInstanceOf(com.fasterxml.jackson.core.JsonProcessingException.class);
+    }
     static BigDecimal n(String s) { return new BigDecimal(s); }
     @Test void weightedAverageAndZeroStock() {
         assertThat(average(n("10"),n("2000"),n("20"),n("60000"))).isEqualByComparingTo("2666.66666667");

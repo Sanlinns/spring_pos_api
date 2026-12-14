@@ -58,7 +58,13 @@ public class GlobalExceptionHandler {
     public ResponseEntity<?> handleValidation(MethodArgumentNotValidException ex, HttpServletRequest request) {
         String message = ex.getBindingResult().getFieldErrors().stream()
                 .findFirst().map(field -> field.getDefaultMessage()).orElse("Validation error");
-        return error(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", message, request);
+        var response = error(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", message, request);
+        // Add field context without exposing rejected values or changing the existing envelope.
+        response.getBody().put("fieldErrors", ex.getBindingResult().getFieldErrors().stream()
+                .map(field -> Map.of("field", field.getField(), "message",
+                        Objects.requireNonNullElse(field.getDefaultMessage(), "Invalid value")))
+                .toList());
+        return response;
     }
 
     @ExceptionHandler({PessimisticLockingFailureException.class, ObjectOptimisticLockingFailureException.class})

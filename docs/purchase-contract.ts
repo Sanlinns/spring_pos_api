@@ -12,11 +12,17 @@ export interface SupplierInput {
   contactName?: string | null; phone?: string | null; email?: string | null;
   address?: string | null; note?: string | null;
 }
-export interface Supplier extends SupplierInput { id: number; shopId: number; createdAt: Instant; updatedAt: Instant }
+/** POST defaults omitted/null status to ACTIVE; PUT continues to require status. */
+export type SupplierCreateInput = Omit<SupplierInput, 'status'> & { status?: 'ACTIVE' | 'INACTIVE' | null };
+export interface Supplier {
+  id: number; shopId: number; supplierCode: string; name: string; status: 'ACTIVE' | 'INACTIVE';
+  contactName: string | null; phone: string | null; email: string | null;
+  address: string | null; note: string | null; createdAt: Instant; updatedAt: Instant;
+}
 type ItemBase = { productId: number; quantity: Decimal; purchaseUnit: string };
 export type PurchaseItemInput = ItemBase & (
-  { calculationMode: 'UNIT_COST'; unitCost: Decimal; totalPrice?: never } |
-  { calculationMode: 'TOTAL_PRICE'; totalPrice: Decimal; unitCost?: never }
+  { calculationMode: 'UNIT_COST' | 'UNIT'; unitCost: Decimal; totalPrice?: never } |
+  { calculationMode: 'TOTAL_PRICE' | 'TOTAL'; totalPrice: Decimal; unitCost?: never }
 );
 export interface PurchaseInput {
   requestId: UUID; supplierId?: number | null; supplierNameSnapshot?: string | null;
@@ -35,6 +41,7 @@ export interface PurchaseHeader {
   purchaseNo: string; invoiceNo: string | null; purchaseDate: ISODate; currency: 'MMK' | 'JPY';
   subtotal: Decimal; discountAmount: Decimal; transportCost: Decimal; otherCost: Decimal;
   grandTotal: Decimal; paidAmount: Decimal; outstandingAmount: Decimal;
+  returnedAmount: Decimal; refundedAmount: Decimal; refundDueAmount: Decimal;
   status: PurchaseStatus; paymentStatus: PaymentStatus; note: string | null; requestId: UUID;
   createdBy: number; createdAt: Instant; updatedAt: Instant; confirmedBy: number | null;
   confirmedAt: Instant | null; cancelledBy: number | null; cancelledAt: Instant | null;
@@ -53,22 +60,57 @@ export interface PurchasePayment {
   paymentReference: string | null; paymentDate: ISODate; note: string | null;
   requestId: UUID; createdBy: number; createdAt: Instant; operation: 'CONFIRM' | 'PAYMENT';
 }
-export interface PurchaseDetails extends PurchaseHeader { items: PurchaseItem[]; payments: PurchasePayment[] }
-export interface Page<T> { content: T[]; totalElements: number; totalPages: number; number: number; size: number; first: boolean; last: boolean; empty: boolean }
-export interface ApiError { timestamp?: Instant; status: number; code: string; error?: string; message: string; path?: string }
+export interface ReturnItemInput { purchaseItemId: number; stockQuantity: Decimal }
+export interface ReturnInput {
+  requestId: UUID; version: number; reason: string; returnDate?: ISODate;
+  supplierCreditAmount: Decimal; items: ReturnItemInput[];
+}
+export interface ReverseInput { requestId: UUID; version: number; reason: string; returnDate?: ISODate; expectedCreditAmount: Decimal }
+export interface RefundInput { requestId: UUID; paymentMethod: PaymentMethod; amount: Decimal; refundDate?: ISODate; paymentReference?: string | null; reason: string }
+export interface PurchaseReturnItem {
+  id: number; shopId: number; purchaseId: number; returnId: number; purchaseItemId: number;
+  productId: number; stockUnit: string; stockQuantity: Decimal; purchaseValue: Decimal;
+  inventoryUnitCost: Decimal; inventoryValue: Decimal;
+}
+export interface PurchaseReturn {
+  id: number; shopId: number; purchaseId: number; kind: 'RETURN' | 'REVERSAL'; returnDate: ISODate;
+  reason: string; supplierCreditAmount: Decimal; purchaseValue: Decimal; inventoryValue: Decimal;
+  costVariance: Decimal; requestId: UUID; createdBy: number; createdAt: Instant; items: PurchaseReturnItem[];
+}
+export interface PurchaseRefund {
+  id: number; shopId: number; purchaseId: number; amount: Decimal; refundDate: ISODate;
+  paymentMethod: PaymentMethod; paymentReference: string | null; reason: string;
+  requestId: UUID; createdBy: number; createdAt: Instant;
+}
+export interface PurchaseDetails extends PurchaseHeader {
+  items: PurchaseItem[]; payments: PurchasePayment[]; returns: PurchaseReturn[]; refunds: PurchaseRefund[];
+}
+export interface Sort { empty: boolean; sorted: boolean; unsorted: boolean }
+export interface Page<T> {
+  content: T[]; totalElements: number; totalPages: number; number: number; size: number;
+  numberOfElements: number; first: boolean; last: boolean; empty: boolean; sort: Sort;
+  pageable: { pageNumber: number; pageSize: number; offset: number; paged: boolean; unpaged: boolean; sort: Sort };
+}
+export interface ApiError {
+  timestamp?: Instant; status: number; code: string; error?: string; message: string; path?: string;
+  fieldErrors?: { field: string; message: string }[];
+}
 export interface OutstandingSupplier {
   supplierId: number | null; localSupplierName: string | null; currency: string;
   purchaseValue: Decimal; paidAmount: Decimal; outstandingAmount: Decimal;
+  returnedAmount: Decimal; refundedAmount: Decimal; refundDueAmount: Decimal;
 }
 export interface PeriodTotal { period: ISODate; currency: string; purchaseCount: number; purchaseTotal: Decimal }
 export interface PurchaseSummary {
+  currency: 'MMK' | 'JPY'; todayPurchaseTotal: Decimal; monthPurchaseTotal: Decimal;
+  paidAmount: Decimal; outstandingAmount: Decimal;
   timezone: string; fromDate: ISODate; toDate: ISODate;
   totals: { currency: string; todayPurchaseTotal: Decimal; todayPurchaseCount: number; monthPurchaseTotal: Decimal;
     monthPurchaseCount: number; periodPurchaseTotal: Decimal; outstandingAmount: Decimal }[];
   cashPaid: { currency: string; paidAmount: Decimal }[]; activeSupplierCount: number;
-  lastSevenDays: { date: ISODate; currency: string; purchaseTotal: Decimal; purchaseCount: number }[];
+  lastSevenDays: { date: ISODate; currency: string; total: Decimal; purchaseTotal: Decimal; purchaseCount: number }[];
   recentPurchases: PurchaseHeader[];
   topProducts: { productId: number; stockUnit: string; currency: string; stockQuantity: Decimal; landedCost: Decimal }[];
   outstandingSuppliers: OutstandingSupplier[];
-  returnsEnabled: false; returnedPurchaseValue: 0; supplierRefunds: 0;
+  returnsEnabled: boolean; returnedPurchaseValue: Decimal; supplierRefunds: Decimal;
 }

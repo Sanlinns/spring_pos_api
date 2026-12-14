@@ -13,6 +13,7 @@ public class StockMovement {
     private Long id;
     private Long shopId;
     private Long purchaseId;
+    private Long purchaseReturnId;
     @Column(precision = 24, scale = 8) private BigDecimal unitCost;
     private Long createdBy;
     private java.util.UUID requestId;

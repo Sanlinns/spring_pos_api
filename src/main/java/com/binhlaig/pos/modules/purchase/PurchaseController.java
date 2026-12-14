@@ -26,6 +26,9 @@ public class PurchaseController {
     @PutMapping("/{id}") public JsonNode update(Authentication a,@PathVariable long id,@Valid @RequestBody Save r) { return service.update(a,id,r); }
     @PostMapping("/{id}/confirm") public JsonNode confirm(Authentication a,@PathVariable long id,@Valid @RequestBody Confirm r) { return service.confirm(a,id,r); }
     @PostMapping("/{id}/cancel") public JsonNode cancel(Authentication a,@PathVariable long id,@Valid @RequestBody Cancel r) { return service.cancel(a,id,r); }
+    @PostMapping("/{id}/returns") @ResponseStatus(HttpStatus.CREATED) public JsonNode returnGoods(Authentication a,@PathVariable long id,@Valid @RequestBody ReturnGoods r) { return service.returnGoods(a,id,r); }
+    @PostMapping("/{id}/reverse") public JsonNode reverse(Authentication a,@PathVariable long id,@Valid @RequestBody Reverse r) { return service.reverse(a,id,r); }
+    @PostMapping("/{id}/refunds") @ResponseStatus(HttpStatus.CREATED) public JsonNode refund(Authentication a,@PathVariable long id,@Valid @RequestBody Refund r) { return service.refund(a,id,r); }
     @GetMapping("/{id}/payments") public List<JsonNode> payments(Authentication a,@PathVariable long id) { return service.payments(a,id); }
     @PostMapping("/{id}/payments") @ResponseStatus(HttpStatus.CREATED) public JsonNode pay(Authentication a,@PathVariable long id,@Valid @RequestBody Payment r) { return service.payment(a,id,r); }
     @GetMapping("/summary") public JsonNode summary(Authentication a,@RequestParam(required=false) LocalDate fromDate,@RequestParam(required=false) LocalDate toDate) { return reports.summary(a,fromDate,toDate); }

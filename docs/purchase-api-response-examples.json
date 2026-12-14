@@ -1,0 +1,131 @@
+{
+  "captureType" : "read-only service invocation; not a live authenticated HTTP response",
+  "shopId" : 2040,
+  "capturedAt" : "2026-12-14T09:06:39.115219700Z",
+  "GET /api/purchases/summary" : {
+    "timezone" : "Asia/Tokyo",
+    "fromDate" : "2026-12-01",
+    "toDate" : "2026-12-14",
+    "totals" : [ {
+      "currency" : "JPY",
+      "todayPurchaseTotal" : 0,
+      "todayPurchaseCount" : 0,
+      "monthPurchaseTotal" : 0,
+      "monthPurchaseCount" : 0,
+      "periodPurchaseTotal" : 0,
+      "outstandingAmount" : 0
+    } ],
+    "cashPaid" : [ ],
+    "activeSupplierCount" : 0,
+    "currency" : "JPY",
+    "todayPurchaseTotal" : 0,
+    "monthPurchaseTotal" : 0,
+    "outstandingAmount" : 0,
+    "paidAmount" : 0,
+    "lastSevenDays" : [ {
+      "date" : "2026-12-08",
+      "currency" : "JPY",
+      "total" : 0,
+      "purchaseTotal" : 0,
+      "purchaseCount" : 0
+    }, {
+      "date" : "2026-12-09",
+      "currency" : "JPY",
+      "total" : 0,
+      "purchaseTotal" : 0,
+      "purchaseCount" : 0
+    }, {
+      "date" : "2026-12-10",
+      "currency" : "JPY",
+      "total" : 0,
+      "purchaseTotal" : 0,
+      "purchaseCount" : 0
+    }, {
+      "date" : "2026-12-11",
+      "currency" : "JPY",
+      "total" : 0,
+      "purchaseTotal" : 0,
+      "purchaseCount" : 0
+    }, {
+      "date" : "2026-12-12",
+      "currency" : "JPY",
+      "total" : 0,
+      "purchaseTotal" : 0,
+      "purchaseCount" : 0
+    }, {
+      "date" : "2026-12-13",
+      "currency" : "JPY",
+      "total" : 0,
+      "purchaseTotal" : 0,
+      "purchaseCount" : 0
+    }, {
+      "date" : "2026-12-14",
+      "currency" : "JPY",
+      "total" : 0,
+      "purchaseTotal" : 0,
+      "purchaseCount" : 0
+    } ],
+    "recentPurchases" : [ ],
+    "topProducts" : [ ],
+    "outstandingSuppliers" : [ ],
+    "returnedPurchaseValue" : 0,
+    "supplierRefunds" : 0,
+    "returnsEnabled" : false
+  },
+  "GET /api/purchases?page=0&size=15" : {
+    "content" : [ ],
+    "pageable" : {
+      "pageNumber" : 0,
+      "pageSize" : 15,
+      "sort" : {
+        "empty" : true,
+        "unsorted" : true,
+        "sorted" : false
+      },
+      "offset" : 0,
+      "paged" : true,
+      "unpaged" : false
+    },
+    "last" : true,
+    "totalElements" : 0,
+    "totalPages" : 0,
+    "size" : 15,
+    "number" : 0,
+    "sort" : {
+      "empty" : true,
+      "unsorted" : true,
+      "sorted" : false
+    },
+    "numberOfElements" : 0,
+    "first" : true,
+    "empty" : true
+  },
+  "GET /api/suppliers?page=0&size=100" : {
+    "content" : [ ],
+    "pageable" : {
+      "pageNumber" : 0,
+      "pageSize" : 100,
+      "sort" : {
+        "empty" : true,
+        "unsorted" : true,
+        "sorted" : false
+      },
+      "offset" : 0,
+      "paged" : true,
+      "unpaged" : false
+    },
+    "last" : true,
+    "totalElements" : 0,
+    "totalPages" : 0,
+    "size" : 100,
+    "number" : 0,
+    "sort" : {
+      "empty" : true,
+      "unsorted" : true,
+      "sorted" : false
+    },
+    "numberOfElements" : 0,
+    "first" : true,
+    "empty" : true
+  }
+}

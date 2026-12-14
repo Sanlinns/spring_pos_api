@@ -73,6 +73,18 @@ class ProductUnitApiTest {
         mvc.perform(get("/api/products/by-barcode/123")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.unit").value("ပိသာ"));
     }
+    @Test void miniShopProductCreationAcceptsOmittedAndExplicitZeroOpeningStock() throws Exception {
+        mvc.perform(multipart("/api/products").param("sku","ONION-RED")
+                .param("product_name","Red onions").param("product_price","19500").param("unit","viss"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.product_quantity_amount").value(0))
+                .andExpect(jsonPath("$.product_price").value(19500));
+        mvc.perform(multipart("/api/products").param("sku","ONION-PACK")
+                .param("product_name","Onion 10 kyattha pack").param("product_price","2000")
+                .param("unit","pack").param("product_quantity_amount","0"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.product_quantity_amount").value(0))
+                .andExpect(jsonPath("$.product_price").value(2000));
+        verify(stock,times(2)).initialize(any(Product.class));
+    }
 
     @Test void updateOmittedPreservesAndBlankClearsUnit() throws Exception {
         mvc.perform(update()).andExpect(status().isOk()).andExpect(jsonPath("$.unit").value("ပိသာ"));

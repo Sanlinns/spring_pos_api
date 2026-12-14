@@ -32,6 +32,20 @@ class PurchaseMigrationTest {
                 """);
             for(String file:new String[]{"V26__stock_tracking.sql","V69__pos_receipt_void.sql","V70__shop_purchases.sql"})
                 s.execute(Files.readString(Path.of("src/main/resources/db/migration",file)));
+            s.execute("""
+                insert into purchases(shop_id,purchase_no,purchase_date,currency,subtotal,discount_amount,transport_cost,other_cost,
+                    grand_total,paid_amount,outstanding_amount,status,payment_status,request_id,created_by,confirmed_by,confirmed_at)
+                values(10,'LEGACY-PUR','2026-12-01','MMK',165000,0,0,0,165000,100000,65000,'CONFIRMED','PARTIAL',
+                    '550e8400-e29b-41d4-a716-446655440099',1,1,now())
+                """);
+            s.execute(Files.readString(Path.of("src/main/resources/db/migration/V71__purchase_returns.sql")));
+            try(var r=s.executeQuery("select grand_total,paid_amount,outstanding_amount,returned_amount,refunded_amount,refund_due_amount from purchases where purchase_no='LEGACY-PUR'")) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getBigDecimal(1)).isEqualByComparingTo("165000");
+                assertThat(r.getBigDecimal(2)).isEqualByComparingTo("100000");
+                assertThat(r.getBigDecimal(3)).isEqualByComparingTo("65000");
+                for(int column=4;column<=6;column++) assertThat(r.getBigDecimal(column)).isEqualByComparingTo("0");
+            }
             try(var r=s.executeQuery("select p.product_quantity_amount,p.average_inventory_cost,i.unit_cost_at_sale,i.gross_profit,r.grand_total,i.line_total from products p join pos_receipt_items i on i.product_id=p.id::text join pos_receipts r on r.id=i.receipt_id where p.id=1")) {
                 assertThat(r.next()).isTrue(); assertThat(r.getBigDecimal(1)).isEqualByComparingTo("15");
                 assertThat(r.getBigDecimal(2)).isNull(); assertThat(r.getBigDecimal(3)).isNull(); assertThat(r.getBigDecimal(4)).isNull();

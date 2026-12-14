@@ -202,21 +202,127 @@ public class PurchaseService {
     }
     private void recordPayment(AccountContextService.Context actor,long id,Payment r,String operation) {
         long shop=actor.getShopId(); var p=store.purchase(shop,id,true);
-        if(!"CONFIRMED".equals(p.path("status").asText())) throw conflict("PURCHASE_INVALID_STATUS","Payments require confirmed goods receipt");
+        if(!Set.of("CONFIRMED","PARTIALLY_RETURNED","RETURNED").contains(p.path("status").asText())) throw conflict("PURCHASE_INVALID_STATUS","Payments require confirmed goods receipt");
         BigDecimal amount=money(r.amount());
         if(amount.signum()==0 || r.paymentMethod()==null) throw invalid("INVALID_PURCHASE_COST","Positive payment and payment method required");
         BigDecimal paid=db.queryForObject("select coalesce(sum(amount),0) from purchase_payments where shop_id=? and purchase_id=?",BigDecimal.class,shop,id);
-        BigDecimal total=p.path("grandTotal").decimalValue();
-        if(paid.add(amount).compareTo(total)>0) throw conflict("PURCHASE_PAYMENT_EXCEEDS_BALANCE","Payment exceeds outstanding balance");
+        if(amount.compareTo(p.path("outstandingAmount").decimalValue())>0) throw conflict("PURCHASE_PAYMENT_EXCEEDS_BALANCE","Payment exceeds outstanding balance");
         LocalDate paymentDate=date(shop,r.paymentDate());
         if(paymentDate.isBefore(LocalDate.parse(p.path("purchaseDate").asText()))) throw invalid("PURCHASE_INVALID_DATE","Payment cannot predate purchase");
         db.update("""
             insert into purchase_payments(shop_id,purchase_id,amount,payment_method,payment_reference,payment_date,note,request_id,created_by,operation)
             values(?,?,?,?,?,?,?,?,?,?)
             """,shop,id,amount,r.paymentMethod().name(),r.paymentReference(),paymentDate,r.note(),uuid(r.requestId()),actor.getUserId(),operation);
-        paid=paid.add(amount); BigDecimal outstanding=total.subtract(paid);
-        db.update("update purchases set paid_amount=?,outstanding_amount=?,payment_status=?,version=version+1,updated_at=now() where shop_id=? and id=?",
-                paid,outstanding,outstanding.signum()==0 ? "PAID" : "PARTIAL",shop,id);
+        balances(shop,id,p.path("returnedAmount").decimalValue(),paid.add(amount),p.path("refundedAmount").decimalValue());
+    }
+    private void balances(long shop,long id,BigDecimal returned,BigDecimal paid,BigDecimal refunded) {
+        var p=store.purchase(shop,id,false);
+        BigDecimal netTotal=p.path("grandTotal").decimalValue().subtract(returned), netPaid=paid.subtract(refunded);
+        BigDecimal outstanding=netTotal.subtract(netPaid).max(BigDecimal.ZERO);
+        String status=outstanding.signum()==0 ? "PAID" : netPaid.signum()==0 ? "UNPAID" : "PARTIAL";
+        db.update("""
+            update purchases set returned_amount=?,paid_amount=?,refunded_amount=?,outstanding_amount=?,payment_status=?,
+                version=version+1,updated_at=now() where shop_id=? and id=?
+            """,returned,paid,refunded,outstanding,status,shop,id);
+    }
+    public JsonNode returnGoods(Authentication auth,long id,ReturnGoods r) {
+        var actor=owner(auth);
+        return retry(actor.getShopId(),"RETURN",r.requestId(),Map.of("id",id,"body",r),()->returnGoods(actor,id,r,false));
+    }
+    public JsonNode reverse(Authentication auth,long id,Reverse r) {
+        var actor=owner(auth); long shop=actor.getShopId();
+        return retry(shop,"REVERSE",r.requestId(),Map.of("id",id,"body",r),()->{
+            var p=store.purchase(shop,id,true);
+            if(!"CONFIRMED".equals(p.path("status").asText())
+                    || db.queryForObject("select count(*) from purchase_returns where shop_id=? and purchase_id=?",Long.class,shop,id)>0)
+                throw conflict("PURCHASE_INVALID_STATUS","Full reversal requires a confirmed purchase without previous returns");
+            expected(r.expectedCreditAmount(),p.path("grandTotal").decimalValue());
+            var items=store.rows("select id,stock_quantity from purchase_items where shop_id=? and purchase_id=? order by id",shop,id)
+                    .stream().map(i->new ReturnItem(i.path("id").asLong(),i.path("stockQuantity").decimalValue())).toList();
+            return returnGoods(actor,id,new ReturnGoods(r.requestId(),r.version(),r.reason(),r.returnDate(),r.expectedCreditAmount(),items),true);
+        });
+    }
+    private record ReturnedLine(JsonNode source,BigDecimal quantity,BigDecimal purchaseValue,BigDecimal inventoryUnitCost,BigDecimal inventoryValue) {}
+    private JsonNode returnGoods(AccountContextService.Context actor,long id,ReturnGoods r,boolean reversal) {
+        long shop=actor.getShopId(); var p=store.purchase(shop,id,true); version(p,r.version());
+        if(!Set.of("CONFIRMED","PARTIALLY_RETURNED").contains(p.path("status").asText()))
+            throw conflict("PURCHASE_INVALID_STATUS","Only received purchases with remaining items can be returned");
+        if(r.reason()==null || r.reason().isBlank() || r.reason().length()>500 || r.items()==null || r.items().isEmpty() || r.items().size()>200)
+            throw invalid("INVALID_PURCHASE_RETURN","Reason and 1..200 return items required");
+        LocalDate returnedOn=date(shop,r.returnDate());
+        if(returnedOn.isBefore(LocalDate.parse(p.path("purchaseDate").asText())))
+            throw invalid("PURCHASE_INVALID_DATE","Return cannot predate purchase");
+        BigDecimal credit=money(r.supplierCreditAmount());
+        var sources=new HashMap<Long,JsonNode>();
+        store.rows("select * from purchase_items where shop_id=? and purchase_id=?",shop,id).forEach(i->sources.put(i.path("id").asLong(),i));
+        var requested=new TreeMap<Long,BigDecimal>();
+        for(var item:r.items()) {
+            if(item==null || item.purchaseItemId()==null || !sources.containsKey(item.purchaseItemId())
+                    || requested.putIfAbsent(item.purchaseItemId(),quantity(item.stockQuantity()))!=null)
+                throw invalid("INVALID_PURCHASE_RETURN","Return items must be distinct lines of this purchase");
+        }
+        requests.lockProducts(shop,requested.keySet().stream().map(line->sources.get(line).path("productId").asLong()).toList());
+        var lines=new ArrayList<ReturnedLine>(); var quantities=new TreeMap<Long,BigDecimal>();
+        BigDecimal purchaseValue=BigDecimal.ZERO, inventoryValue=BigDecimal.ZERO;
+        for(var entry:requested.entrySet()) {
+            var source=sources.get(entry.getKey()); long productId=source.path("productId").asLong(); Product product=product(shop,productId);
+            if(!unit(product.getUnit()).equals(unit(source.path("stockUnit").asText())))
+                throw conflict("INVALID_PURCHASE_UNIT","Cannot return after changing the stock unit");
+            BigDecimal q=stockQuantity(entry.getValue(),BigDecimal.ONE,product.getUnit());
+            var previous=store.rows("select coalesce(sum(stock_quantity),0) as quantity,coalesce(sum(purchase_value),0) as value from purchase_return_items where shop_id=? and purchase_item_id=?",shop,entry.getKey()).getFirst();
+            BigDecimal cumulative=previous.path("quantity").decimalValue().add(q), original=source.path("stockQuantity").decimalValue();
+            if(cumulative.compareTo(original)>0) throw conflict("PURCHASE_RETURN_EXCEEDS_QUANTITY","Return exceeds unreturned receipt quantity");
+            if(product.getAverageInventoryCost()==null) throw conflict("INVENTORY_COST_UNKNOWN","Reviewed inventory cost required before return");
+            BigDecimal lineValue=source.path("landedCost").decimalValue().multiply(cumulative).divide(original,2,RoundingMode.HALF_UP)
+                    .subtract(previous.path("value").decimalValue());
+            BigDecimal inventory=product.getAverageInventoryCost().multiply(q).setScale(8,RoundingMode.HALF_UP);
+            lines.add(new ReturnedLine(source,q,lineValue,product.getAverageInventoryCost(),inventory));
+            quantities.merge(productId,q,BigDecimal::add); purchaseValue=purchaseValue.add(lineValue); inventoryValue=inventoryValue.add(inventory);
+        }
+        if(credit.compareTo(purchaseValue)>0 || credit.add(p.path("returnedAmount").decimalValue()).compareTo(p.path("grandTotal").decimalValue())>0)
+            throw conflict("PURCHASE_RETURN_EXCEEDS_VALUE","Agreed supplier credit cannot exceed returned landed value");
+        for(var entry:quantities.entrySet())
+            if(product(shop,entry.getKey()).getProductQuantityAmount().compareTo(entry.getValue())<0)
+                throw conflict("PURCHASE_RETURN_INSUFFICIENT_STOCK","Not enough stock to return; sold or repacked stock cannot be invented");
+        long returnId=db.queryForObject("""
+            insert into purchase_returns(shop_id,purchase_id,kind,return_date,reason,supplier_credit_amount,purchase_value,inventory_value,request_id,created_by)
+            values(?,?,?,?,?,?,?,?,?,?) returning id
+            """,Long.class,shop,id,reversal ? "REVERSAL" : "RETURN",returnedOn,r.reason(),credit,purchaseValue,inventoryValue,uuid(r.requestId()),actor.getUserId());
+        for(var line:lines) db.update("""
+            insert into purchase_return_items(shop_id,purchase_id,return_id,purchase_item_id,product_id,stock_unit,stock_quantity,purchase_value,inventory_unit_cost,inventory_value)
+            values(?,?,?,?,?,?,?,?,?,?)
+            """,shop,id,returnId,line.source().path("id").asLong(),line.source().path("productId").asLong(),line.source().path("stockUnit").asText(),
+                line.quantity(),line.purchaseValue(),line.inventoryUnitCost(),line.inventoryValue());
+        for(var entry:quantities.entrySet()) stock.returnPurchase(product(shop,entry.getKey()),entry.getValue(),shop,id,returnId,actor.getUserId(),uuid(r.requestId()),r.reason());
+        products.flush();
+        balances(shop,id,p.path("returnedAmount").decimalValue().add(credit),p.path("paidAmount").decimalValue(),p.path("refundedAmount").decimalValue());
+        boolean full=db.queryForObject("""
+            select not exists(select 1 from purchase_items i where i.shop_id=? and i.purchase_id=? and i.stock_quantity>
+                (select coalesce(sum(r.stock_quantity),0) from purchase_return_items r where r.shop_id=i.shop_id and r.purchase_item_id=i.id))
+            """,Boolean.class,shop,id);
+        db.update("update purchases set status=? where shop_id=? and id=?",full ? "RETURNED" : "PARTIALLY_RETURNED",shop,id);
+        return store.detail(shop,id);
+    }
+    public JsonNode refund(Authentication auth,long id,Refund r) {
+        var actor=owner(auth); long shop=actor.getShopId();
+        return retry(shop,"REFUND",r.requestId(),Map.of("id",id,"body",r),()->{
+            var p=store.purchase(shop,id,true); BigDecimal amount=money(r.amount());
+            if(amount.signum()==0 || r.paymentMethod()==null || r.reason()==null || r.reason().isBlank() || r.reason().length()>500)
+                throw invalid("INVALID_PURCHASE_RETURN","Positive refund, payment method and reason required");
+            if(amount.compareTo(p.path("refundDueAmount").decimalValue())>0)
+                throw conflict("PURCHASE_REFUND_EXCEEDS_BALANCE","Refund exceeds supplier refund due");
+            LocalDate refundDate=date(shop,r.refundDate());
+            LocalDate latest=db.queryForObject("select max(return_date) from purchase_returns where shop_id=? and purchase_id=?",LocalDate.class,shop,id);
+            LocalDate latestPayment=db.queryForObject("select max(payment_date) from purchase_payments where shop_id=? and purchase_id=?",LocalDate.class,shop,id);
+            if(latest==null || refundDate.isBefore(latest) || latestPayment!=null && refundDate.isBefore(latestPayment))
+                throw invalid("PURCHASE_INVALID_DATE","Refund cannot predate the latest return or payment");
+            db.update("""
+                insert into purchase_refunds(shop_id,purchase_id,amount,refund_date,payment_method,payment_reference,reason,request_id,created_by)
+                values(?,?,?,?,?,?,?,?,?)
+                """,shop,id,amount,refundDate,r.paymentMethod().name(),r.paymentReference(),r.reason(),uuid(r.requestId()),actor.getUserId());
+            balances(shop,id,p.path("returnedAmount").decimalValue(),p.path("paidAmount").decimalValue(),p.path("refundedAmount").decimalValue().add(amount));
+            return store.detail(shop,id);
+        });
     }
     public JsonNode cancel(Authentication auth,long id,Cancel r) {
         var actor=owner(auth); long shop=actor.getShopId();
@@ -276,7 +382,7 @@ public class PurchaseService {
     }
     public JsonNode requestStatus(Authentication auth,String operation,String requestId) {
         long shop=owner(auth).getShopId(); uuid(requestId);
-        if(!Set.of("CREATE","UPDATE","CONFIRM","PAYMENT","CANCEL","OPENING_COST","CONVERSION").contains(operation)) throw invalid("INVALID_OPERATION","Unknown purchase operation");
+        if(!Set.of("CREATE","UPDATE","CONFIRM","PAYMENT","CANCEL","OPENING_COST","CONVERSION","RETURN","REVERSE","REFUND").contains(operation)) throw invalid("INVALID_OPERATION","Unknown purchase operation");
         var rows=store.rows("select response_json from stock_requests where shop_id=? and request_key=?",shop,"PUR_"+operation+"_"+requestId);
         if(rows.isEmpty()) throw new PurchaseException(HttpStatus.NOT_FOUND,"PURCHASE_REQUEST_NOT_FOUND","No committed result; retry only with the same ID and payload");
         try { return new ObjectMapper().reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).readTree(rows.getFirst().path("responseJson").asText()); }

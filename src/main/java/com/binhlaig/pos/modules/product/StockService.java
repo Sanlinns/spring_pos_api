@@ -64,6 +64,29 @@ public class StockService {
         movement.setReference("PURCHASE:"+purchaseId); movements.save(movement);
     }
 
+    /** Return interchangeable stock at the current moving average; historical sale costs remain frozen. */
+    public void returnPurchase(Product product, BigDecimal amount, Long shopId, Long purchaseId,
+                               Long returnId, Long actorId, java.util.UUID requestId, String reason) {
+        rejectFactoryQuantityEdit(product);
+        amount=quantity(amount);
+        if(!shopId.equals(product.getShopId()) || amount.signum()<=0 || product.getAverageInventoryCost()==null)
+            throw bad("Return requires shop stock with known inventory cost");
+        BigDecimal before=product.getProductQuantityAmount();
+        checkRemaining(before.subtract(amount));
+        if(product.getTotalStock().subtract(product.getSoldQuantity()).add(product.getStockCorrection()).compareTo(before)!=0
+                || product.getTotalStock().subtract(amount).compareTo(product.getOpeningBalance())<0)
+            throw bad("Stock accounting requires reconciliation before return");
+        product.setTotalStock(product.getTotalStock().subtract(amount));
+        product.setProductQuantityAmount(before.subtract(amount));
+        StockMovement movement=new StockMovement();
+        movement.setProductId(product.getId()); movement.setShopId(shopId); movement.setPurchaseId(purchaseId);
+        movement.setOperation("PURCHASE_RETURN"); movement.setQuantityDelta(amount.negate());
+        movement.setBalanceBefore(before); movement.setBalanceAfter(before.subtract(amount));
+        movement.setUnitCost(product.getAverageInventoryCost()); movement.setCreatedBy(actorId); movement.setRequestId(requestId);
+        movement.setPurchaseReturnId(returnId);
+        movement.setReference("PURCHASE_RETURN:"+returnId); movement.setReason(reason); movements.save(movement);
+    }
+
     public void correct(Product product, BigDecimal delta, String reference, String reason) {
         rejectFactoryQuantityEdit(product);
         delta = quantity(delta);

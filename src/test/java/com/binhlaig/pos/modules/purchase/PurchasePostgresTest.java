@@ -48,7 +48,7 @@ class PurchasePostgresTest {
     @EntityScan(basePackageClasses={Product.class,Shop.class,com.binhlaig.pos.user.User.class,com.binhlaig.pos.receipt.entity.PosReceipt.class})
     @EnableJpaRepositories(basePackageClasses={ProductRepository.class,ShopRepository.class,PosReceiptRepository.class})
     @Import({PurchaseService.class,PurchaseReportService.class,PurchaseStore.class,SupplierService.class,
-            StockRequestService.class,StockService.class,ShopTime.class,PosReceiptService.class,PosPriceOverridePolicy.class})
+            StockRequestService.class,StockService.class,ShopTime.class,PosReceiptService.class,PosPriceOverridePolicy.class,ProductService.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r) {
         String url=System.getenv("PURCHASE_TEST_URL");
@@ -63,7 +63,10 @@ class PurchasePostgresTest {
     @Autowired StockService stock;
     @Autowired JdbcTemplate db;
     @Autowired PlatformTransactionManager manager;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean ShopTime time;
     @Autowired PosReceiptService pos;
+    @Autowired ProductService productService;
+    @MockitoBean com.binhlaig.pos.storage.FileStorageService storage;
     @MockitoBean AccountContextService accounts;
     @MockitoBean FactoryStockService factory;
     @MockitoBean PlanLimitService limits;
@@ -74,13 +77,14 @@ class PurchasePostgresTest {
     @BeforeAll void migration() throws Exception {
         // Hibernate creates the preexisting entity fixture. Execute the real additive migration
         // after removing only its new columns from this disposable fixture.
-        db.execute("drop table if exists purchase_payments,purchase_items,purchases,purchase_number_sequences,suppliers,purchase_unit_conversions,purchase_cost_initializations cascade");
+        db.execute("drop table if exists purchase_refunds,purchase_return_items,purchase_returns,purchase_payments,purchase_items,purchases,purchase_number_sequences,suppliers,purchase_unit_conversions,purchase_cost_initializations cascade");
         db.execute("alter table products drop constraint if exists uq_purchase_product_shop cascade");
         db.execute("alter table products drop column average_inventory_cost");
         db.execute("alter table pos_receipt_items drop column unit_cost_at_sale,drop column cost_of_goods_sold,drop column gross_profit");
-        db.execute("alter table stock_movements drop column shop_id,drop column purchase_id,drop column unit_cost,drop column created_by,drop column request_id");
+        db.execute("alter table stock_movements drop column shop_id,drop column purchase_id,drop column purchase_return_id,drop column unit_cost,drop column created_by,drop column request_id");
         db.execute("alter table stock_movements add constraint chk_stock_movement_operation check(true),add constraint chk_stock_movement_direction check(true)");
         db.execute(Files.readString(Path.of("src/main/resources/db/migration/V70__shop_purchases.sql")));
+        db.execute(Files.readString(Path.of("src/main/resources/db/migration/V71__purchase_returns.sql")));
     }
     @BeforeEach void fixture() {
         db.execute("truncate purchase_payments,purchase_items,purchases,purchase_number_sequences,suppliers,purchase_unit_conversions,purchase_cost_initializations,stock_movements,stock_requests,pos_receipt_items,pos_receipts,products,users,shops restart identity cascade");
@@ -109,6 +113,145 @@ class PurchasePostgresTest {
     JsonNode draft(List<Item> items,String total) { return service.create(owner,save(key(),items,total,null)); }
     JsonNode confirm(JsonNode draft,InitialPayment pay) { return service.confirm(owner,draft.path("id").asLong(),new Confirm(key(),draft.path("grandTotal").decimalValue(),draft.path("version").asLong(),pay)); }
     BigDecimal quantity(long id) { return db.queryForObject("select product_quantity_amount from products where id=?",BigDecimal.class,id); }
+    @Test void zeroStockRedOnionPurchasePreservesSellingPriceAndSnapshotsSaleCost() throws Exception {
+        var ownerContext=accounts.requireOwner(owner);
+        when(accounts.resolve(any())).thenReturn(ownerContext);
+        org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(owner);
+        long onion;
+        try {
+            var created=productService.create("ONION-RED","Red onions",n("19500"),BigDecimal.ZERO,
+                    null,"Vegetables","viss",ProductType.OTHER,null,null,null,
+                    null,null,null,null,999L,null,null,null);
+            onion=created.id();
+            assertThat(created.product_quantity_amount()).isEqualByComparingTo("0");
+            assertThat(created.openingBalance()).isEqualByComparingTo("0");
+        } finally { org.springframework.security.core.context.SecurityContextHolder.clearContext(); }
+        var d=draft(List.of(item(onion,"10","viss","16500")),"165000");
+        assertThat(quantity(onion)).isEqualByComparingTo("0");
+        var c=confirm(d,null);
+        assertThat(quantity(onion)).isEqualByComparingTo("10");
+        assertThat(db.queryForObject("select average_inventory_cost from products where id=?",BigDecimal.class,onion)).isEqualByComparingTo("16500");
+        assertThat(db.queryForObject("select product_price from products where id=?",BigDecimal.class,onion)).isEqualByComparingTo("19500");
+        ReceiptCreateRequest sale=ReceiptCreateRequest.builder().requestId(key()).paymentMethod("CASH")
+                .items(List.of(ReceiptItemRequest.builder().productId(""+onion).qty(n("0.10")).build())).build();
+        pos.createReceipt(sale,new AuthenticatedUserInfo(1L,null,"owner","Owner","ADMIN",10L,"S10","Shop",null));
+        assertThat(db.queryForObject("select unit_cost_at_sale from pos_receipt_items",BigDecimal.class)).isEqualByComparingTo("16500");
+        assertThat(db.queryForObject("select cost_of_goods_sold from pos_receipt_items",BigDecimal.class)).isEqualByComparingTo("1650");
+        var returned=service.returnGoods(owner,c.path("id").asLong(),new ReturnGoods(key(),c.path("version").asLong(),"Damaged",null,n("1650"),
+                List.of(new ReturnItem(c.path("items").get(0).path("id").asLong(),n("0.10")))));
+        confirm(draft(List.of(item(onion,"1","viss","20000")),"20000"),null);
+        assertThat(db.queryForObject("select unit_cost_at_sale from pos_receipt_items",BigDecimal.class)).isEqualByComparingTo("16500");
+        assertThat(db.queryForObject("select cost_of_goods_sold from pos_receipt_items",BigDecimal.class)).isEqualByComparingTo("1650");
+        var examples=new ObjectMapper().createObjectNode();
+        examples.put("captureType","actual service responses from isolated integration fixtures; not production data or live JWT HTTP captures");
+        examples.set("draft",d); examples.set("confirmed",c); examples.set("returned",returned);
+        examples.set("summary",reports.summary(owner,null,null));
+        examples.set("purchasePage",new ObjectMapper().valueToTree(service.list(owner,0,15,null,null,null,null,null,null)));
+        examples.set("supplierPage",new ObjectMapper().valueToTree(suppliers.list(owner,"",null,0,100)));
+        Files.writeString(Path.of("target/purchase-workflow-examples.json"),new ObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsString(examples));
+    }
+    @Test void returnsAndRefundsPreserveGrossDocumentsAndNetSupplierBalances() throws Exception {
+        var c=confirm(draft(List.of(item(product,"1","viss","3000")),"3000"),new InitialPayment(PaymentMethod.CASH,n("1000"),null,null));
+        long id=c.path("id").asLong(),line=c.path("items").get(0).path("id").asLong();
+        var r=new ReturnGoods(key(),c.path("version").asLong(),"Part damaged",null,n("1500"),List.of(new ReturnItem(line,n("0.5"))));
+        var returned=service.returnGoods(owner,id,r);
+        assertThat(returned.path("status").asText()).isEqualTo("PARTIALLY_RETURNED");
+        assertThat(returned.path("grandTotal").decimalValue()).isEqualByComparingTo("3000");
+        assertThat(returned.path("paidAmount").decimalValue()).isEqualByComparingTo("1000");
+        assertThat(returned.path("outstandingAmount").decimalValue()).isEqualByComparingTo("500");
+        assertThat(returned.path("returns").get(0).path("inventoryValue").decimalValue()).isEqualByComparingTo("1045.45454546");
+        assertThat(service.returnGoods(owner,id,r)).isEqualTo(returned);
+        assertThat(quantity(product)).isEqualByComparingTo("10.5");
+        var settled=service.payment(owner,id,new Payment(key(),PaymentMethod.BANK_TRANSFER,n("500"),null,null,null));
+        var full=service.returnGoods(owner,id,new ReturnGoods(key(),settled.path("version").asLong(),"Remaining goods returned",null,n("1500"),List.of(new ReturnItem(line,n("0.5")))));
+        assertThat(full.path("status").asText()).isEqualTo("RETURNED");
+        assertThat(full.path("outstandingAmount").decimalValue()).isEqualByComparingTo("0");
+        assertThat(full.path("refundDueAmount").decimalValue()).isEqualByComparingTo("1500");
+        assertThat(reports.outstanding(owner).getFirst().path("refundDueAmount").decimalValue()).isEqualByComparingTo("1500");
+        var refund=new Refund(key(),PaymentMethod.CASH,n("1500"),null,"CREDIT-1","Supplier paid refund");
+        var refunded=service.refund(owner,id,refund);
+        assertThat(refunded.path("refundDueAmount").decimalValue()).isEqualByComparingTo("0");
+        assertThat(refunded.path("refundedAmount").decimalValue()).isEqualByComparingTo("1500");
+        assertThat(service.refund(owner,id,refund)).isEqualTo(refunded);
+        assertThat(service.payments(owner,id)).hasSize(2);
+        assertThat(reports.outstanding(owner)).isEmpty();
+        var summary=reports.summary(owner,null,null);
+        assertThat(summary.path("todayPurchaseTotal").decimalValue()).isEqualByComparingTo("3000");
+        assertThat(summary.path("returnedPurchaseValue").decimalValue()).isEqualByComparingTo("3000");
+        assertThat(summary.path("supplierRefunds").decimalValue()).isEqualByComparingTo("1500");
+        assertThatThrownBy(()->service.refund(owner,id,new Refund(key(),PaymentMethod.CASH,n("0.01"),null,null,"Excess"))).isInstanceOf(PurchaseException.class);
+        Files.writeString(Path.of("target/purchase-return-example.json"),new ObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsString(refunded));
+    }
+    @Test void concurrentReturnsAndRefundsAreIdempotentAndQuantityLimited() throws Exception {
+        var c=confirm(draft(List.of(item(product,"2","viss","3000")),"6000"),new InitialPayment(PaymentMethod.CASH,n("6000"),null,null));
+        long id=c.path("id").asLong(),line=c.path("items").get(0).path("id").asLong();
+        var r=new ReturnGoods(key(),c.path("version").asLong(),"Duplicate retry",null,n("3000"),List.of(new ReturnItem(line,n("1"))));
+        parallel(()->service.returnGoods(owner,id,r),()->service.returnGoods(owner,id,r));
+        assertThat(quantity(product)).isEqualByComparingTo("11");
+        assertThat(db.queryForObject("select count(*) from purchase_returns",Long.class)).isEqualTo(1);
+        var current=service.get(owner,id);
+        assertThatThrownBy(()->service.returnGoods(owner,id,new ReturnGoods(key(),current.path("version").asLong(),"Too much",null,n("6000"),List.of(new ReturnItem(line,n("2")))))).isInstanceOf(PurchaseException.class);
+        var refund=new Refund(key(),PaymentMethod.CASH,n("3000"),null,null,"Refund retry");
+        parallel(()->service.refund(owner,id,refund),()->service.refund(owner,id,refund));
+        assertThat(db.queryForObject("select count(*) from purchase_refunds",Long.class)).isEqualTo(1);
+        assertThatThrownBy(()->service.returnGoods(other,id,r)).isInstanceOf(PurchaseException.class);
+        assertThatThrownBy(()->service.returnGoods(cashier,id,r)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(()->service.refund(other,id,refund)).isInstanceOf(PurchaseException.class);
+    }
+    @Test void fullReversalRejectsInsufficientStockAndDoesNotRestoreHistoricalAverage() {
+        var c=confirm(draft(List.of(item(product,"1","viss","3000")),"3000"),null);
+        long id=c.path("id").asLong();
+        var reversed=service.reverse(owner,id,new Reverse(key(),c.path("version").asLong(),"Wrong delivery",null,n("3000")));
+        assertThat(quantity(product)).isEqualByComparingTo("10");
+        assertThat(reversed.path("status").asText()).isEqualTo("RETURNED");
+        assertThat(reversed.path("outstandingAmount").decimalValue()).isEqualByComparingTo("0");
+        assertThat(reversed.path("returns").get(0).path("kind").asText()).isEqualTo("REVERSAL");
+        assertThat(db.queryForObject("select average_inventory_cost from products where id=?",BigDecimal.class,product)).isEqualByComparingTo("2090.90909091");
+        var bottle=confirm(draft(List.of(item(second,"2",db.queryForObject("select unit from products where id=?",String.class,second),"10")),"20"),null);
+        new TransactionTemplate(manager).executeWithoutResult(t->stock.sell(products.findByIdAndShopIdForUpdate(second,10L).orElseThrow(),n("1"),"SALE-TEST"));
+        assertThatThrownBy(()->service.reverse(owner,bottle.path("id").asLong(),new Reverse(key(),bottle.path("version").asLong(),"Cannot return sold stock",null,n("20"))))
+                .isInstanceOfSatisfying(PurchaseException.class,e->assertThat(e.getCode()).isEqualTo("PURCHASE_RETURN_INSUFFICIENT_STOCK"));
+        assertThat(quantity(second)).isEqualByComparingTo("1");
+    }
+    @Test void returnFailureAfterInventoryFlushRollsBackStockLedgersAndRequestCache() {
+        var c=confirm(draft(List.of(item(product,"1","viss","3000")),"3000"),null);
+        long id=c.path("id").asLong(); String request=key();
+        db.execute("alter table purchases add constraint test_return_failure check(returned_amount=0)");
+        try {
+            assertThatThrownBy(()->service.reverse(owner,id,new Reverse(request,c.path("version").asLong(),"Injected rollback",null,n("3000"))))
+                    .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+            assertThat(quantity(product)).isEqualByComparingTo("11");
+            assertThat(db.queryForObject("select count(*) from purchase_returns",Long.class)).isZero();
+            assertThat(db.queryForObject("select count(*) from stock_movements where operation='PURCHASE_RETURN'",Long.class)).isZero();
+            assertThat(db.queryForObject("select count(*) from stock_requests where request_key=?",Long.class,"PUR_REVERSE_"+request)).isZero();
+            assertThat(service.get(owner,id).path("status").asText()).isEqualTo("CONFIRMED");
+        } finally { db.execute("alter table purchases drop constraint test_return_failure"); }
+    }
+    @Test void totalModeAndReturnResidualsConserveExactEnteredTotal() throws Exception {
+        var input=new ObjectMapper().readValue("""
+            {"productId":1,"quantity":3,"purchaseUnit":"viss","calculationMode":"TOTAL","totalPrice":10000}
+            """,Item.class);
+        var c=confirm(draft(List.of(new Item(product,input.quantity(),input.purchaseUnit(),input.calculationMode(),input.unitCost(),input.totalPrice())),"10000"),null);
+        assertThat(c.path("items").get(0).path("lineSubtotal").decimalValue()).isEqualByComparingTo("10000");
+        assertThat(c.path("items").get(0).path("unitCost").decimalValue()).isEqualByComparingTo("3333.33333333");
+        long id=c.path("id").asLong(),line=c.path("items").get(0).path("id").asLong();
+        for(String credit:List.of("3333.33","3333.34","3333.33"))
+            c=service.returnGoods(owner,id,new ReturnGoods(key(),c.path("version").asLong(),"Return one unit",null,n(credit),List.of(new ReturnItem(line,n("1")))));
+        assertThat(c.path("returnedAmount").decimalValue()).isEqualByComparingTo("10000");
+        assertThat(c.path("outstandingAmount").decimalValue()).isEqualByComparingTo("0");
+        assertThat(c.path("items").get(0).path("lineSubtotal").decimalValue()).isEqualByComparingTo("10000");
+        assertThat(quantity(product)).isEqualByComparingTo("10");
+    }
+    @Test void returnsRejectExcessCreditUnknownCostAndStaleVersionWithoutWrites() {
+        var c=confirm(draft(List.of(item(product,"1","viss","3000")),"3000"),null);
+        long id=c.path("id").asLong(),line=c.path("items").get(0).path("id").asLong();
+        assertThatThrownBy(()->service.returnGoods(owner,id,new ReturnGoods(key(),0L,"Stale",null,n("1500"),List.of(new ReturnItem(line,n("0.5")))))).isInstanceOf(PurchaseException.class);
+        assertThatThrownBy(()->service.returnGoods(owner,id,new ReturnGoods(key(),c.path("version").asLong(),"Excess credit",null,n("1500.01"),List.of(new ReturnItem(line,n("0.5")))))).isInstanceOf(PurchaseException.class);
+        db.update("update products set average_inventory_cost=null where id=?",product);
+        assertThatThrownBy(()->service.returnGoods(owner,id,new ReturnGoods(key(),c.path("version").asLong(),"Unknown cost",null,n("1500"),List.of(new ReturnItem(line,n("0.5")))))).isInstanceOf(PurchaseException.class);
+        assertThat(db.queryForObject("select count(*) from purchase_returns",Long.class)).isZero();
+        assertThat(quantity(product)).isEqualByComparingTo("11");
+    }
     @Test void supplierLifecycleDuplicateAndIsolation() {
         suppliers.save(owner,supplier,new SupplierService.Save("S1","Updated",null,"123",null,null,null,SupplierService.Status.ACTIVE));
         assertThat(suppliers.get(owner,supplier).path("name").asText()).isEqualTo("Updated");
@@ -116,6 +259,42 @@ class PurchasePostgresTest {
         assertThatThrownBy(()->suppliers.get(other,supplier)).isInstanceOf(PurchaseException.class);
         suppliers.deactivate(owner,supplier);
         assertThat(suppliers.get(owner,supplier).path("status").asText()).isEqualTo("INACTIVE");
+    }
+    @Test void supplierCreateDefaultsActiveAndListContainsNewSupplier() throws Exception {
+        var mapper=new ObjectMapper();
+        var request=mapper.readValue("""
+                {"name":"Supplier Name","supplierCode":"qqqw1112","phone":null,"address":null}
+                """,SupplierService.Create.class);
+        var created=suppliers.create(owner,request);
+        assertThat(created.path("shopId").asLong()).isEqualTo(10);
+        assertThat(created.path("supplierCode").asText()).isEqualTo("QQQW1112");
+        assertThat(created.path("name").asText()).isEqualTo("Supplier Name");
+        assertThat(created.path("status").asText()).isEqualTo("ACTIVE");
+        for(String field:List.of("phone","address","contactName","email","note"))
+            assertThat(created.path(field).isNull()).isTrue();
+        var page=suppliers.list(owner,"qqqw1112",SupplierService.Status.ACTIVE,0,100);
+        assertThat(page.getTotalElements()).isEqualTo(1);
+        assertThat(page.getContent()).containsExactly(created);
+        assertThat(suppliers.list(other,"qqqw1112",null,0,100).getTotalElements()).isZero();
+        Files.writeString(Path.of("target/supplier-created-example.json"),mapper.writerWithDefaultPrettyPrinter().writeValueAsString(created));
+    }
+    @Test void supplierCreatePersistsAllOptionalFieldsAndKeepsCodeUniquenessShopScoped() {
+        var request=new SupplierService.Create(" full-1 "," Supplier Name ","Contact","09123456789",
+                "supplier@example.com","Market address","Delivery note",null);
+        var created=suppliers.create(owner,request);
+        assertThat(created.path("supplierCode").asText()).isEqualTo("FULL-1");
+        assertThat(created.path("name").asText()).isEqualTo("Supplier Name");
+        assertThat(created.path("status").asText()).isEqualTo("ACTIVE");
+        assertThat(created.path("contactName").asText()).isEqualTo("Contact");
+        assertThat(created.path("phone").asText()).isEqualTo("09123456789");
+        assertThat(created.path("email").asText()).isEqualTo("supplier@example.com");
+        assertThat(created.path("address").asText()).isEqualTo("Market address");
+        assertThat(created.path("note").asText()).isEqualTo("Delivery note");
+        assertThatThrownBy(()->suppliers.create(owner,request)).isInstanceOf(PurchaseException.class)
+                .hasMessageContaining("Supplier code already exists");
+        assertThat(suppliers.create(other,request).path("shopId").asLong()).isEqualTo(20);
+        assertThatThrownBy(()->suppliers.get(other,created.path("id").asLong())).isInstanceOf(PurchaseException.class);
+        assertThatThrownBy(()->suppliers.create(cashier,request)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
     @Test void draftEditCancelAndExpectedTotals() {
         JsonNode d=draft(List.of(item(product,"20","viss","3000")),"60000");
@@ -206,8 +385,69 @@ class PurchasePostgresTest {
         var summary=reports.summary(owner,null,null);
         assertThat(summary.path("lastSevenDays")).hasSize(7);
         assertThat(summary.path("totals").get(0).path("todayPurchaseTotal").decimalValue()).isEqualByComparingTo("3000");
+        assertThat(summary.path("todayPurchaseTotal").decimalValue()).isEqualByComparingTo("3000");
+        assertThat(summary.path("monthPurchaseTotal").decimalValue()).isEqualByComparingTo("3000");
+        assertThat(summary.path("paidAmount").decimalValue()).isEqualByComparingTo("1000");
+        assertThat(summary.path("outstandingAmount").decimalValue()).isEqualByComparingTo("2000");
+        LocalDate today=LocalDate.now(ZoneId.of("Asia/Yangon"));
+        for(int i=0;i<7;i++) {
+            var day=summary.path("lastSevenDays").get(i);
+            assertThat(day.path("date").asText()).isEqualTo(today.minusDays(6-i).toString());
+            assertThat(day.path("total").decimalValue()).isEqualByComparingTo(i==6 ? "3000" : "0");
+            assertThat(day.path("purchaseTotal")).isEqualTo(day.path("total"));
+        }
         assertThat(reports.outstanding(owner).getFirst().path("outstandingAmount").decimalValue()).isEqualByComparingTo("2000");
         assertThat(reports.period(owner,null,null,true).getFirst().path("purchaseTotal").decimalValue()).isEqualByComparingTo("3000");
+    }
+    @Test void emptyShopHasZeroCardsAndSevenIsoDaysWithoutLeakingOtherShop() {
+        confirm(draft(List.of(item(product,"1","viss","3000")),"3000"),null);
+        var summary=reports.summary(other,null,null);
+        assertThat(summary.path("currency").asText()).isEqualTo("JPY");
+        for(String field:List.of("todayPurchaseTotal","monthPurchaseTotal","paidAmount","outstandingAmount"))
+            assertThat(summary.path(field).decimalValue()).isEqualByComparingTo("0");
+        assertThat(summary.path("lastSevenDays")).hasSize(7);
+        LocalDate today=LocalDate.now(ZoneId.of("Asia/Tokyo"));
+        for(int i=0;i<7;i++) {
+            var day=summary.path("lastSevenDays").get(i);
+            assertThat(day.path("date").asText()).isEqualTo(today.minusDays(6-i).toString());
+            assertThat(day.path("total").decimalValue()).isEqualByComparingTo("0");
+        }
+        assertThat(service.list(other,0,15,null,null,null,null,null,null).getTotalElements()).isZero();
+        assertThat(suppliers.list(other,"",null,0,100).getTotalElements()).isZero();
+    }
+    @Test void historyIncludesDraftAndCancelledUnlessStatusIsExplicitlyFiltered() {
+        confirm(draft(List.of(item(product,"1","viss","1.23")),"1.23"),null);
+        var cancelled=draft(List.of(item(product,"1","viss","10")),"10");
+        service.cancel(owner,cancelled.path("id").asLong(),new Cancel(key(),0L,"Duplicate"));
+        draft(List.of(item(product,"1","viss","20")),"20");
+        var page=service.list(owner,0,15,null,null,null,null,null,null);
+        assertThat(page.getTotalElements()).isEqualTo(3);
+        assertThat(page.getTotalPages()).isEqualTo(1);
+        assertThat(service.list(owner,0,15,null,null,Status.CONFIRMED,null,null,null).getTotalElements()).isEqualTo(1);
+        assertThat(reports.summary(owner,null,null).path("todayPurchaseTotal").decimalValue()).isEqualByComparingTo("1.23");
+        assertThat(suppliers.list(owner,"",null,0,100).getTotalElements()).isEqualTo(1);
+    }
+    @Test void shopMidnightAndMonthBoundaryUseDocumentDatesWhilePaidUsesPaymentDate() {
+        // Tokyo is already December; Yangon is still November at this instant.
+        Instant event=Instant.parse("2026-11-30T16:30:00Z");
+        doAnswer(i->event.atZone(time.zone(i.getArgument(0))).toLocalDate())
+                .when(time).workDate(anyLong(),any(Instant.class));
+        for(String date:List.of("2026-11-23","2026-11-24","2026-11-30")) {
+            var request=new Save(key(),supplier,null,LocalDate.parse(date),null,null,null,null,null,
+                    List.of(item(product,"1","viss","1.23")),n("1.23"),null);
+            confirm(service.create(owner,request),new InitialPayment(PaymentMethod.CASH,n("0.23"),null,null));
+        }
+        var summary=reports.summary(owner,LocalDate.parse("2026-11-30"),LocalDate.parse("2026-11-30"));
+        assertThat(summary.path("todayPurchaseTotal").decimalValue()).isEqualByComparingTo("1.23");
+        assertThat(summary.path("monthPurchaseTotal").decimalValue()).isEqualByComparingTo("3.69");
+        assertThat(summary.path("paidAmount").decimalValue()).isEqualByComparingTo("0.69");
+        assertThat(summary.path("outstandingAmount").decimalValue()).isEqualByComparingTo("3.00");
+        assertThat(summary.path("lastSevenDays").get(0).path("date").asText()).isEqualTo("2026-11-24");
+        assertThat(summary.path("lastSevenDays").get(0).path("total").decimalValue()).isEqualByComparingTo("1.23");
+        var tokyo=reports.summary(other,null,null);
+        assertThat(tokyo.path("toDate").asText()).isEqualTo("2026-12-01");
+        assertThat(tokyo.path("fromDate").asText()).isEqualTo("2026-12-01");
+        assertThat(tokyo.path("lastSevenDays").get(6).path("date").asText()).isEqualTo("2026-12-01");
     }
     @Test void totalPriceModeDiscountLandedCostsAndFreeItems() {
         var inputs=List.of(new Item(product,n("3"),"viss",CalculationMode.TOTAL_PRICE,null,n("10000")),item(second,"2","ပုလင်း","1000"));

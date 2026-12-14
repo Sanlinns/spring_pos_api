@@ -16,6 +16,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Service @RequiredArgsConstructor @Transactional
 public class SupplierService {
     public enum Status { ACTIVE, INACTIVE }
+    public record Create(@NotBlank @Size(max=64) String supplierCode, @NotBlank @Size(max=255) String name,
+                         @Size(max=255) String contactName, @Size(max=64) String phone,
+                         @Email @Size(max=255) String email, @Size(max=1000) String address,
+                         @Size(max=2000) String note, @NotNull Status status) {
+        public Create { status=status==null ? Status.ACTIVE : status; }
+    }
     public record Save(@NotBlank @Size(max=64) String supplierCode, @NotBlank @Size(max=255) String name,
                        @Size(max=255) String contactName, @Size(max=64) String phone,
                        @Email @Size(max=255) String email, @Size(max=1000) String address,
@@ -24,6 +30,9 @@ public class SupplierService {
     private final PurchaseStore store;
     private final AccountContextService accounts;
     private final StockRequestService requests;
+    public JsonNode create(Authentication auth,Create r) {
+        return save(auth,null,new Save(r.supplierCode(),r.name(),r.contactName(),r.phone(),r.email(),r.address(),r.note(),r.status()));
+    }
     public JsonNode get(Authentication auth,long id) { return get(accounts.requireOwner(auth).getShopId(),id); }
     public JsonNode get(long shop,long id) {
         var rows=store.rows("select * from suppliers where shop_id=? and id=?",shop,id);

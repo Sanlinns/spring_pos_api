@@ -37,6 +37,11 @@ public class PurchaseStore {
         ObjectNode p=(ObjectNode)purchase(shop,id,false);
         p.set("items",mapper.valueToTree(rows("select * from purchase_items where shop_id=? and purchase_id=? order by line_number",shop,id)));
         p.set("payments",mapper.valueToTree(rows("select * from purchase_payments where shop_id=? and purchase_id=? order by id",shop,id)));
+        var returns=rows("select * from purchase_returns where shop_id=? and purchase_id=? order by id",shop,id);
+        for(JsonNode returned:returns) ((ObjectNode)returned).set("items",mapper.valueToTree(rows(
+                "select * from purchase_return_items where shop_id=? and return_id=? order by id",shop,returned.path("id").asLong())));
+        p.set("returns",mapper.valueToTree(returns));
+        p.set("refunds",mapper.valueToTree(rows("select * from purchase_refunds where shop_id=? and purchase_id=? order by id",shop,id)));
         return p;
     }
 }

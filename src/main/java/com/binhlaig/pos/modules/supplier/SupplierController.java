@@ -17,7 +17,7 @@ public class SupplierController {
         return service.list(a,search,status,page,size);
     }
     @GetMapping("/{id}") public JsonNode get(Authentication a,@PathVariable long id) { return service.get(a,id); }
-    @PostMapping @ResponseStatus(HttpStatus.CREATED) public JsonNode create(Authentication a,@Valid @RequestBody SupplierService.Save r) { return service.save(a,null,r); }
+    @PostMapping @ResponseStatus(HttpStatus.CREATED) public JsonNode create(Authentication a,@Valid @RequestBody SupplierService.Create r) { return service.create(a,r); }
     @PutMapping("/{id}") public JsonNode update(Authentication a,@PathVariable long id,@Valid @RequestBody SupplierService.Save r) { return service.save(a,id,r); }
     @DeleteMapping("/{id}") @ResponseStatus(HttpStatus.NO_CONTENT) public void delete(Authentication a,@PathVariable long id) { service.deactivate(a,id); }
 }
