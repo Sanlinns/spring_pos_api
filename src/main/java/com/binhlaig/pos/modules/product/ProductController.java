@@ -92,13 +92,14 @@ public class ProductController {
             @RequestHeader(value = "Authorization", required = false) String authorization,
 
             @RequestParam("sku") @NotBlank String sku,
-            @RequestParam("product_name") @NotBlank String productName,
+            @RequestParam(value="product_name",required=false) String productName,
             @RequestParam("product_price") BigDecimal productPrice,
 
             @RequestParam(value = "product_quantity_amount", required = false) BigDecimal qty,
             @RequestParam(value = "barcode", required = false) String barcode,
             @RequestParam(value = "category", required = false) String category,
             @RequestParam(value = "unit", required = false) String unit,
+            @RequestParam(value = "productMasterId", required = false) Long productMasterId,
             @RequestParam(value = "product_type", required = false) String productTypeSnake,
             @RequestParam(value = "productType", required = false) String productTypeCamel,
             @RequestParam(value = "note", required = false) String note,
@@ -149,6 +150,15 @@ public class ProductController {
 
         String productTypeValue = firstNonBlank(productTypeSnake, productTypeCamel);
         ProductType productType = parseProductTypeOrOther(productTypeValue);
+        if(productMasterId!=null) {
+            if(productTypeSnake!=null && !productTypeSnake.isBlank() && productTypeCamel!=null && !productTypeCamel.isBlank()
+                    && !productTypeSnake.trim().equalsIgnoreCase(productTypeCamel.trim()))
+                throw com.binhlaig.pos.modules.productcategory.CatalogException.invalid("PRODUCT_MASTER_FIELD_MISMATCH","Product type aliases must agree");
+            try { productType=productTypeValue.isBlank() ? null : ProductType.valueOf(productTypeValue.trim().toUpperCase(java.util.Locale.ROOT)); }
+            catch(IllegalArgumentException ex) { throw com.binhlaig.pos.modules.productcategory.CatalogException.invalid("INVALID_PRODUCT_MASTER","Invalid productType"); }
+        } else if(productName==null || productName.isBlank()) {
+            throw new IllegalArgumentException("Product name is required");
+        }
 
         String businessTypeValue = firstNonBlank(
                 businessTypeSnake,
@@ -207,6 +217,8 @@ public class ProductController {
 
         String finalCreatedBy = firstString(createdBy, createdBySnake);
 
+        if(productMasterId!=null) return service.create(sku,productName,productPrice,qty,barcode,category,unit,productType,discount,note,image,
+                null,null,finalCreatedByName,finalCreatedByRole,null,null,finalCreatedBy,authorization,productMasterId);
         return service.create(
                 sku.trim(),
                 productName.trim(),

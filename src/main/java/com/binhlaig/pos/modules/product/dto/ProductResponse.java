@@ -26,8 +26,17 @@ public record ProductResponse(
         BigDecimal openingBalance,
         BigDecimal historicalSoldQuantity,
         java.time.Instant stockTrackingStartedAt,
-        String stockTrackingBasis
+        String stockTrackingBasis,
+        Long productMasterId
 ) {
+    /** Retain source compatibility for existing callers of the original record constructor. */
+    public ProductResponse(Long id,String sku,String product_name,BigDecimal product_price,BigDecimal product_quantity_amount,
+            Boolean availableForSale,String barcode,String category,String unit,ProductType product_type,BigDecimal product_discount,
+            String note,String image_path,BigDecimal totalStock,BigDecimal soldQuantity,BigDecimal remainingStock,BigDecimal stockCorrection,
+            BigDecimal openingBalance,BigDecimal historicalSoldQuantity,java.time.Instant stockTrackingStartedAt,String stockTrackingBasis) {
+        this(id,sku,product_name,product_price,product_quantity_amount,availableForSale,barcode,category,unit,product_type,product_discount,
+                note,image_path,totalStock,soldQuantity,remainingStock,stockCorrection,openingBalance,historicalSoldQuantity,stockTrackingStartedAt,stockTrackingBasis,null);
+    }
     public static ProductResponse from(Product p) {
         return new ProductResponse(
                 p.getId(),
@@ -50,7 +59,8 @@ public record ProductResponse(
                 p.getOpeningBalance(),
                 p.getHistoricalSoldQuantity(),
                 p.getStockTrackingStartedAt(),
-                p.getStockTrackingBasis()
+                p.getStockTrackingBasis(),
+                p.getProductMasterId()
         );
     }
 }

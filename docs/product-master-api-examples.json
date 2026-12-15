@@ -1,0 +1,159 @@
+{
+  "captureType" : "actual service responses from disposable catalog_test fixtures; not production or live JWT HTTP captures",
+  "category" : {
+    "id" : 1,
+    "shopId" : 10,
+    "code" : "VEGETABLE",
+    "name" : "ဟင်းသီးဟင်းရွက်",
+    "description" : null,
+    "active" : true,
+    "createdAt" : "2026-12-14T15:26:50.824481800Z",
+    "updatedAt" : "2026-12-14T15:26:50.824481800Z",
+    "createdByUserId" : 1
+  },
+  "master" : {
+    "id" : 1,
+    "shopId" : 10,
+    "productName" : "ကြက်သွန်နီ",
+    "unit" : "ပိဿာ",
+    "categoryId" : 1,
+    "categoryCode" : "VEGETABLE",
+    "categoryName" : "ဟင်းသီးဟင်းရွက်",
+    "productType" : "FOOD",
+    "imagePath" : null,
+    "note" : null,
+    "active" : true,
+    "version" : 0,
+    "createdAt" : "2026-12-14T15:26:50.834776500Z",
+    "updatedAt" : "2026-12-14T15:26:50.834776500Z"
+  },
+  "masterBasedProduct" : {
+    "id" : 1,
+    "sku" : "ONION-RED",
+    "product_name" : "ကြက်သွန်နီ",
+    "product_price" : 1.95E+4,
+    "product_quantity_amount" : 0,
+    "availableForSale" : true,
+    "barcode" : "BC-ONION-RED",
+    "category" : "VEGETABLE",
+    "unit" : "ပိဿာ",
+    "product_type" : "FOOD",
+    "product_discount" : 0,
+    "note" : "Retail note",
+    "image_path" : null,
+    "totalStock" : 0,
+    "soldQuantity" : 0,
+    "remainingStock" : 0,
+    "stockCorrection" : 0,
+    "openingBalance" : 0,
+    "historicalSoldQuantity" : 0,
+    "stockTrackingStartedAt" : "2026-12-14T15:26:50.851472400Z",
+    "stockTrackingBasis" : "FROM_CREATION",
+    "productMasterId" : 1
+  },
+  "legacyProduct" : {
+    "id" : 2,
+    "sku" : "LEGACY",
+    "product_name" : "Legacy product",
+    "product_price" : 1,
+    "product_quantity_amount" : 0,
+    "availableForSale" : true,
+    "barcode" : null,
+    "category" : "Vegetables",
+    "unit" : "viss",
+    "product_type" : "OTHER",
+    "product_discount" : 0,
+    "note" : null,
+    "image_path" : null,
+    "totalStock" : 0,
+    "soldQuantity" : 0,
+    "remainingStock" : 0,
+    "stockCorrection" : 0,
+    "openingBalance" : 0,
+    "historicalSoldQuantity" : 0,
+    "stockTrackingStartedAt" : "2026-12-14T15:26:50.860743800Z",
+    "stockTrackingBasis" : "FROM_CREATION",
+    "productMasterId" : null
+  },
+  "categoryPage" : {
+    "content" : [ {
+      "id" : 1,
+      "shopId" : 10,
+      "code" : "VEGETABLE",
+      "name" : "ဟင်းသီးဟင်းရွက်",
+      "description" : null,
+      "active" : true,
+      "createdAt" : "2026-12-14T15:26:50.824482Z",
+      "updatedAt" : "2026-12-14T15:26:50.824482Z",
+      "createdByUserId" : 1
+    } ],
+    "pageable" : {
+      "pageNumber" : 0,
+      "pageSize" : 20,
+      "sort" : {
+        "empty" : false,
+        "sorted" : true,
+        "unsorted" : false
+      },
+      "offset" : 0,
+      "paged" : true,
+      "unpaged" : false
+    },
+    "totalElements" : 1,
+    "totalPages" : 1,
+    "last" : true,
+    "size" : 20,
+    "number" : 0,
+    "sort" : {
+      "empty" : false,
+      "sorted" : true,
+      "unsorted" : false
+    },
+    "first" : true,
+    "numberOfElements" : 1,
+    "empty" : false
+  },
+  "masterPage" : {
+    "content" : [ {
+      "id" : 1,
+      "shopId" : 10,
+      "productName" : "ကြက်သွန်နီ",
+      "unit" : "ပိဿာ",
+      "categoryId" : 1,
+      "categoryCode" : "VEGETABLE",
+      "categoryName" : "ဟင်းသီးဟင်းရွက်",
+      "productType" : "FOOD",
+      "imagePath" : null,
+      "note" : null,
+      "active" : true,
+      "version" : 0,
+      "createdAt" : "2026-12-14T15:26:50.834777Z",
+      "updatedAt" : "2026-12-14T15:26:50.834777Z"
+    } ],
+    "pageable" : {
+      "pageNumber" : 0,
+      "pageSize" : 20,
+      "sort" : {
+        "empty" : false,
+        "sorted" : true,
+        "unsorted" : false
+      },
+      "offset" : 0,
+      "paged" : true,
+      "unpaged" : false
+    },
+    "totalElements" : 1,
+    "totalPages" : 1,
+    "last" : true,
+    "size" : 20,
+    "number" : 0,
+    "sort" : {
+      "empty" : false,
+      "sorted" : true,
+      "unsorted" : false
+    },
+    "first" : true,
+    "numberOfElements" : 1,
+    "empty" : false
+  }
+}

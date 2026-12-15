@@ -137,7 +137,12 @@ public class FileStorageService {
         String filename = UUID.randomUUID() + ext;
         Path target = targetDir.resolve(filename);
 
-        Files.copy(file.getInputStream(), target, StandardCopyOption.REPLACE_EXISTING);
+        try (InputStream in=file.getInputStream()) {
+            Files.copy(in,target,StandardCopyOption.REPLACE_EXISTING);
+        } catch(IOException ex) {
+            Files.deleteIfExists(target);
+            throw ex;
+        }
 
         return "/uploads/" + folder + "/" + filename;
     }
@@ -197,21 +202,21 @@ public class FileStorageService {
     }
 
     private void validateImageBytes(MultipartFile file, String contentType) throws IOException {
-        if ("image/webp".equals(contentType)) {
-            byte[] header = new byte[12];
-            try (InputStream in = file.getInputStream()) {
-                if (in.read(header) < header.length
-                        || header[0] != 'R' || header[1] != 'I' || header[2] != 'F' || header[3] != 'F'
-                        || header[8] != 'W' || header[9] != 'E' || header[10] != 'B' || header[11] != 'P') {
-                    throw new IllegalArgumentException("Invalid image file");
-                }
-            }
-            return;
-        }
-
-        BufferedImage decoded = ImageIO.read(file.getInputStream());
-        if (decoded == null || decoded.getWidth() <= 0 || decoded.getHeight() <= 0) {
-            throw new IllegalArgumentException("Invalid image file");
+        try (InputStream raw=file.getInputStream(); var input=ImageIO.createImageInputStream(raw)) {
+            var readers=ImageIO.getImageReaders(input);
+            if(!readers.hasNext()) throw new IllegalArgumentException("Invalid image file");
+            var reader=readers.next();
+            try {
+                reader.setInput(input,true,true);
+                String expected=contentType.substring("image/".length());
+                if(!reader.getFormatName().equalsIgnoreCase(expected)) throw new IllegalArgumentException("Image content does not match content type");
+                int width=reader.getWidth(0),height=reader.getHeight(0);
+                if(width<=0 || height<=0 || (long)width*height>40_000_000L) throw new IllegalArgumentException("Invalid or excessive image dimensions");
+                BufferedImage decoded=reader.read(0);
+                if(decoded==null) throw new IllegalArgumentException("Invalid image file");
+            } finally { reader.dispose(); }
+        } catch(IOException ex) {
+            throw new IllegalArgumentException("Invalid image file",ex);
         }
     }
 

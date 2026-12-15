@@ -11,6 +11,9 @@ import java.util.List;
 import java.util.Optional;
 
 public interface ProductRepository extends JpaRepository<Product, Long> {
+    @Query("select (count(p)>0) from Product p where p.shopId=:shopId and upper(trim(p.category))=:category")
+    boolean existsByShopIdAndCategory(Long shopId,String category);
+    boolean existsByShopIdAndBarcode(Long shopId,String barcode);
 
     // Existing methods
     boolean existsBySku(String sku);

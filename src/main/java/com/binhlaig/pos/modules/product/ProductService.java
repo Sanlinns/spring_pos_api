@@ -22,7 +22,7 @@ import java.util.List;
 import java.util.Map;
 
 @Service
-@RequiredArgsConstructor
+@RequiredArgsConstructor(onConstructor_=@org.springframework.beans.factory.annotation.Autowired)
 public class ProductService {
 
     private final ProductRepository repo;
@@ -32,6 +32,13 @@ public class ProductService {
     private final PlanLimitService planLimitService;
     private final StockService stockService;
     private final StockRequestService stockRequests;
+    private final org.springframework.beans.factory.ObjectProvider<com.binhlaig.pos.modules.productmaster.ProductMasterService> masters;
+
+    /** Keep existing non-catalog construction sites compatible. Spring uses the provider constructor. */
+    public ProductService(ProductRepository repo,FileStorageService storage,AccountContextService accounts,ObjectMapper objectMapper,
+            PlanLimitService plans,StockService stock,StockRequestService requests) {
+        this(repo,storage,accounts,objectMapper,plans,stock,requests,null);
+    }
 
     // ─────────────────────────────────────────────────────────────
     // OLD list - keep for compatibility
@@ -150,22 +157,39 @@ public class ProductService {
             String createdBy,
             String authorization
     ) throws Exception {
+        return create(sku,productName,productPrice,productQuantityAmount,barcode,category,unit,productType,productDiscount,note,image,
+                createdByUserId,createdByUsername,createdByName,createdByRole,shopId,shopCode,createdBy,authorization,null);
+    }
 
+    @Transactional(rollbackFor=Exception.class)
+    public ProductResponse create(String sku,String productName,BigDecimal productPrice,BigDecimal productQuantityAmount,
+            String barcode,String category,String unit,ProductType productType,BigDecimal productDiscount,String note,MultipartFile image,
+            Long createdByUserId,String createdByUsername,String createdByName,String createdByRole,Long shopId,String shopCode,
+            String createdBy,String authorization,Long productMasterId) throws Exception {
+        AccountContextService.Context currentUser = getCurrentUserOrNull();
+        Long finalShopId = requireCurrentShopId(currentUser);
+        stockRequests.lockShop(finalShopId);
+        com.binhlaig.pos.modules.productmaster.dto.ProductMasterResponse master=null;
+        com.binhlaig.pos.modules.productmaster.ProductMasterService catalog=null;
+        if(productMasterId!=null) {
+            catalog=masters.getObject();
+            master=catalog.selectForProduct(SecurityContextHolder.getContext().getAuthentication(),productMasterId);
+            matchMasterField(productName,master.productName()); matchMasterField(category,master.categoryCode()); matchMasterField(unit,master.unit());
+            if(productType!=null && productType!=master.productType())
+                throw com.binhlaig.pos.modules.productcategory.CatalogException.invalid("PRODUCT_MASTER_FIELD_MISMATCH","Product type must match the selected master");
+            productName=master.productName(); category=master.categoryCode(); unit=master.unit(); productType=master.productType();
+            if(cleanNullable(barcode)!=null && repo.existsByShopIdAndBarcode(finalShopId,cleanNullable(barcode)))
+                throw com.binhlaig.pos.modules.productcategory.CatalogException.conflict("PRODUCT_BARCODE_DUPLICATE","Barcode is already used in this shop");
+        }
         String normalizedUnit = validateUnit(unit);
         String finalSku = cleanRequired(sku, "SKU");
         String finalProductName = cleanRequired(productName, "Product name");
 
-        AccountContextService.Context currentUser = getCurrentUserOrNull();
-        Long finalShopId = requireCurrentShopId(currentUser);
         String finalShopCode = cleanNullable(currentUser.getShopCode());
 
         if (repo.existsBySkuAndShopId(finalSku, finalShopId)) {
+            if(master!=null) throw com.binhlaig.pos.modules.productcategory.CatalogException.conflict("PRODUCT_SKU_DUPLICATE","SKU is already used in this shop");
             throw new IllegalArgumentException("SKU already exists");
-        }
-
-        String imagePath = null;
-        if (image != null && !image.isEmpty()) {
-            imagePath = storage.saveProductImage(image);
         }
 
         Long finalCreatedByUserId = currentUser.getUserId();
@@ -180,6 +204,8 @@ public class ProductService {
          * မရရင် USER default ထားမယ်။
          */
         planLimitService.assertCanCreateProduct(finalShopId);
+        String imagePath=master==null ? null : master.imagePath();
+        if(image!=null && !image.isEmpty()) imagePath=catalog==null ? storage.saveProductImage(image) : catalog.saveProductImage(image);
 
         String finalCreatedByJson = buildCreatedByJson(
                 createdBy,
@@ -192,6 +218,7 @@ public class ProductService {
         );
 
         Product p = Product.builder()
+                .productMasterId(productMasterId)
                 .sku(finalSku)
                 .name(finalProductName)
                 .productName(finalProductName)
@@ -217,9 +244,18 @@ public class ProductService {
                 .build();
 
         stockService.initialize(p);
-        Product saved = repo.save(p);
+        Product saved;
+        try { saved=repo.save(p); }
+        catch(org.springframework.dao.DataIntegrityViolationException ex) {
+            if(master!=null) com.binhlaig.pos.modules.productcategory.CatalogRules.duplicate(ex,"PRODUCT_IDENTITY_CONFLICT");
+            throw ex;
+        }
         stockService.recordOpening(saved);
         return ProductResponse.from(saved);
+    }
+    private static void matchMasterField(String supplied,String expected) {
+        if(supplied!=null && !supplied.trim().isEmpty() && !supplied.trim().equals(expected))
+            throw com.binhlaig.pos.modules.productcategory.CatalogException.invalid("PRODUCT_MASTER_FIELD_MISMATCH","Name, category and unit must match the selected master");
     }
 
     // ─────────────────────────────────────────────────────────────

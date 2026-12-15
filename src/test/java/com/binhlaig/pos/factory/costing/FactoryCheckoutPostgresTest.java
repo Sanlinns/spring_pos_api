@@ -22,7 +22,9 @@ class FactoryCheckoutPostgresTest {
   var ds=new DriverManagerDataSource(CostingPostgresTest.url()+ (CostingPostgresTest.url().contains("?")?"&":"?")+"currentSchema="+schema,"postgres",System.getenv().getOrDefault("COSTING_TEST_PASSWORD",""));
   db=new JdbcTemplate(ds); db.execute("create schema "+schema);
   db.execute("create table products(id bigint primary key,shop_id bigint); create table shops(id bigint primary key,business_type text); create table users(id bigint primary key); insert into shops values(10,'FACTORY'),(20,'FACTORY'); insert into users values(7); insert into products values(1,10)");
-  Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).baselineOnMigrate(true).baselineVersion("35").load().migrate();
+  // This factory-only fixture has no authentication/commerce schema. Keep its migration range
+  // aligned with the supplied V35 baseline; full catalog/commerce migration tests run separately.
+  Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).baselineOnMigrate(true).baselineVersion("35").target("55").load().migrate();
   tx=new TransactionTemplate(new DataSourceTransactionManager(ds)); stock=new FactoryStockService(db);
   db.execute("insert into factory_costing_sheets(id,shop_id,title,currency_code,status,calculation_version,created_by_account_id,created_at,updated_at) values(1,10,'Rice','MMK','DRAFT',1,7,now(),now())");
   db.execute("insert into factory_costing_items(id,costing_sheet_id,client_item_id,display_order,inputs) values(1,1,'one',0,'{}')");

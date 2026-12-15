@@ -237,6 +237,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/tasks/ping").permitAll()
 
                         // protected APIs
+                        .requestMatchers("/api/product-categories/**","/api/product-masters/**").hasRole("ADMIN")
                         .requestMatchers("/api/owner/**").hasRole("ADMIN")
                         .requestMatchers("/api/me/**").authenticated()
                         .requestMatchers("/api/staff/**").authenticated()
@@ -256,7 +257,9 @@ public class SecurityConfig {
                                                 req, res, "UNAUTHORIZED", "Unauthorized");
                                     } else {
                                         if (req.getRequestURI().startsWith(req.getContextPath()+"/api/purchases")
-                                                || req.getRequestURI().startsWith(req.getContextPath()+"/api/suppliers")) {
+                                                || req.getRequestURI().startsWith(req.getContextPath()+"/api/suppliers")
+                                                || req.getRequestURI().startsWith(req.getContextPath()+"/api/product-categories")
+                                                || req.getRequestURI().startsWith(req.getContextPath()+"/api/product-masters")) {
                                             res.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
                                             res.setContentType("application/json");
                                             res.getWriter().write("{\"status\":401,\"code\":\"UNAUTHORIZED\",\"message\":\"Authentication required\"}");

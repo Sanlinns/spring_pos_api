@@ -26,6 +26,8 @@ public class Product {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+    @Column(name="product_master_id")
+    private Long productMasterId;
 
     @Column(nullable = false, length = 64, unique = true)
     private String sku;
