@@ -16,7 +16,7 @@ public class StockService {
     private final com.binhlaig.pos.factory.stock.FactoryStockService factoryStock;
 
     public void initialize(Product product) {
-        BigDecimal opening = quantity(product.getProductQuantityAmount());
+        BigDecimal opening = productQuantity(product, product.getProductQuantityAmount());
         if (opening.signum() < 0) throw bad("Opening stock cannot be negative");
         product.setOpeningBalance(opening);
         product.setTotalStock(opening);
@@ -34,7 +34,7 @@ public class StockService {
     // Call only with a product locked by findByIdAndShopIdForUpdate in the caller transaction.
     public void add(Product product, BigDecimal amount, String reference, String reason) {
         rejectFactoryQuantityEdit(product);
-        amount = quantity(amount);
+        amount = productQuantity(product, amount);
         if (amount.signum() <= 0) throw bad("ADD_STOCK quantity must be positive");
         BigDecimal before = product.getProductQuantityAmount();
         checkRemaining(before.add(amount));
@@ -50,7 +50,7 @@ public class StockService {
                                 Long purchaseId, Long actorId, java.util.UUID requestId) {
         rejectFactoryQuantityEdit(product);
         if(!shopId.equals(product.getShopId())) throw bad("Product not found in this shop");
-        amount=quantity(amount);
+        amount=productQuantity(product, amount);
         if(amount.signum()<=0) throw bad("Purchase quantity must be positive");
         BigDecimal before=product.getProductQuantityAmount();
         checkRemaining(before.add(amount));
@@ -68,7 +68,7 @@ public class StockService {
     public void returnPurchase(Product product, BigDecimal amount, Long shopId, Long purchaseId,
                                Long returnId, Long actorId, java.util.UUID requestId, String reason) {
         rejectFactoryQuantityEdit(product);
-        amount=quantity(amount);
+        amount=productQuantity(product, amount);
         if(!shopId.equals(product.getShopId()) || amount.signum()<=0 || product.getAverageInventoryCost()==null)
             throw bad("Return requires shop stock with known inventory cost");
         BigDecimal before=product.getProductQuantityAmount();
@@ -89,7 +89,7 @@ public class StockService {
 
     public void correct(Product product, BigDecimal delta, String reference, String reason) {
         rejectFactoryQuantityEdit(product);
-        delta = quantity(delta);
+        delta = productQuantity(product, delta);
         if (delta.signum() == 0 || reason == null || reason.isBlank())
             throw bad("STOCK_CORRECTION requires a nonzero signed quantity and reason");
         BigDecimal before = product.getProductQuantityAmount();
@@ -102,7 +102,7 @@ public class StockService {
 
     public void sell(Product product, BigDecimal amount, String reference) {
         if (factoryStock.sell(product, amount, reference)) return;
-        amount = quantity(amount);
+        amount = productQuantity(product, amount);
         if (amount.signum() <= 0) throw bad("Sale quantity must be positive");
         BigDecimal before = product.getProductQuantityAmount();
         checkRemaining(before.subtract(amount));
@@ -161,11 +161,13 @@ public class StockService {
         movements.save(movement);
     }
 
+    private BigDecimal productQuantity(Product product, BigDecimal value) {
+        try { return QuantityPolicy.quantity(value, product.getUnit()); }
+        catch(IllegalArgumentException invalid) { throw bad(invalid.getMessage()); }
+    }
     private BigDecimal quantity(BigDecimal value) {
-        if (value == null || value.stripTrailingZeros().scale() > 2
-                || value.abs().compareTo(new BigDecimal("9999999999.99")) > 0)
-            throw bad("Quantity requires at most 2 decimal places and magnitude <= 9999999999.99");
-        return value;
+        try { return QuantityPolicy.quantity(value); }
+        catch(IllegalArgumentException invalid) { throw bad(invalid.getMessage()); }
     }
 
     private void checkRemaining(BigDecimal remaining) {

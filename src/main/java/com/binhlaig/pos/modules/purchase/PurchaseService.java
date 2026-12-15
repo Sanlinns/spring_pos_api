@@ -180,7 +180,7 @@ public class PurchaseService {
                 costs.merge(productId,item.path("landedCost").decimalValue(),BigDecimal::add);
             }
             for(long productId:quantities.keySet()) {
-                Product p=product(shop,productId); BigDecimal q=quantity(quantities.get(productId));
+                Product p=product(shop,productId); BigDecimal q=inventoryQuantity(quantities.get(productId));
                 BigDecimal avg=average(p.getProductQuantityAmount(),p.getAverageInventoryCost(),q,costs.get(productId));
                 stock.receivePurchase(p,q,costs.get(productId).divide(q,8,RoundingMode.HALF_UP),shop,id,actor.getUserId(),uuid(r.requestId()));
                 p.setAverageInventoryCost(avg);
@@ -258,7 +258,7 @@ public class PurchaseService {
         var requested=new TreeMap<Long,BigDecimal>();
         for(var item:r.items()) {
             if(item==null || item.purchaseItemId()==null || !sources.containsKey(item.purchaseItemId())
-                    || requested.putIfAbsent(item.purchaseItemId(),quantity(item.stockQuantity()))!=null)
+                    || requested.putIfAbsent(item.purchaseItemId(),inventoryQuantity(item.stockQuantity()))!=null)
                 throw invalid("INVALID_PURCHASE_RETURN","Return items must be distinct lines of this purchase");
         }
         requests.lockProducts(shop,requested.keySet().stream().map(line->sources.get(line).path("productId").asLong()).toList());

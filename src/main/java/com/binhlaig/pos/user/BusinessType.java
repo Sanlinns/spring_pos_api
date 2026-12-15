@@ -6,5 +6,6 @@ public enum BusinessType {
     FASHION,
     FRUIT,
     BOTH,
-    FACTORY
+    FACTORY,
+    MINI_SHOP
 }

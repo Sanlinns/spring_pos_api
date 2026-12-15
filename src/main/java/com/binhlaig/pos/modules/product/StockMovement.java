@@ -19,9 +19,9 @@ public class StockMovement {
     private java.util.UUID requestId;
     @Column(nullable = false) private Long productId;
     @Column(nullable = false, length = 32) private String operation;
-    @Column(nullable = false, precision = 19, scale = 2) private BigDecimal quantityDelta;
-    @Column(nullable = false, precision = 19, scale = 2) private BigDecimal balanceBefore;
-    @Column(nullable = false, precision = 19, scale = 2) private BigDecimal balanceAfter;
+    @Column(nullable = false, precision = 20, scale = 3) private BigDecimal quantityDelta;
+    @Column(nullable = false, precision = 20, scale = 3) private BigDecimal balanceBefore;
+    @Column(nullable = false, precision = 20, scale = 3) private BigDecimal balanceAfter;
     @Column(nullable = false, length = 160) private String reference;
     @Column(length = 500) private String reason;
     @Column(nullable = false) private Instant createdAt = Instant.now();

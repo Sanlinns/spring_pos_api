@@ -73,6 +73,15 @@ public class ShopFeatureService {
                         .map(user -> user.getBusinessType() == null
                                 ? BusinessType.SUPERMARKET.name()
                                 : user.getBusinessType().name()).orElse(null)));
+        if ("MINI_SHOP".equals(response.getBusinessType())) {
+            response.setRestaurantPosEnabled(false);
+            response.setRestaurantTablesEnabled(false);
+            response.setRestaurantKitchenEnabled(false);
+            response.setRestaurantOrdersEnabled(false);
+            response.setAllowRestaurant(false);
+            response.setAllowKitchen(false);
+            response.setAllowTableOrder(false);
+        }
         return response;
     }
 
@@ -84,6 +93,13 @@ public class ShopFeatureService {
     @Transactional
     public void requireFeature(Long shopId, String shopCode, FeatureKey featureKey) {
         ShopFeature feature = getOrCreateEntity(shopId, resolveShopCode(shopId, shopCode));
+        boolean restaurant = switch (featureKey) {
+            case RESTAURANT_POS, RESTAURANT_TABLES, RESTAURANT_KITCHEN, RESTAURANT_ORDERS -> true;
+            default -> false;
+        };
+        if (restaurant && shopRepository.findById(shopId)
+                .map(shop -> "MINI_SHOP".equals(shop.getBusinessType())).orElse(false))
+            throw new FeatureDisabledException();
         boolean enabled = isEnabled(feature, featureKey);
         log.info(
                 "Shop feature guard shopId={} shopCode={} featureName={} value={}",

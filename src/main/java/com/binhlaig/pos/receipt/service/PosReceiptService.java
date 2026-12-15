@@ -1,6 +1,10 @@
 
 package com.binhlaig.pos.receipt.service;
 
+import com.binhlaig.pos.modules.product.PyiSaleConversion;
+
+import com.binhlaig.pos.modules.product.QuantityPolicy;
+
 import com.binhlaig.pos.admin.PlanLimitService;
 import com.binhlaig.pos.modules.product.Product;
 import com.binhlaig.pos.modules.product.ProductRepository;
@@ -91,7 +95,7 @@ public class PosReceiptService {
                     .orElseThrow(() -> new IllegalArgumentException("Product not found in this shop."));
             available(product);
             BigDecimal qty = ReceiptQuantity.validate(item.getQty(), product.getUnit());
-            ReceiptQuantity.validateSale(qty, product.getUnit(), item.getSaleUnit(), item.getSaleQuantity());
+            ReceiptQuantity.validateSale(qty, product, item.getSaleUnit(), item.getSaleQuantity());
             quantities.merge(id, qty, BigDecimal::add);
             if (!factoryStock.mapped(product) && quantities.get(id).compareTo(nullToZero(product.getProductQuantityAmount())) > 0)
                 throw insufficientStock();
@@ -180,6 +184,7 @@ public class PosReceiptService {
         available(product);
 
         BigDecimal soldQty = ReceiptQuantity.validate(item.getQty(), product.getUnit());
+        ReceiptQuantity.validateSale(soldQty, product, item.getSaleUnit(), item.getSaleQuantity());
 
         BigDecimal currentStock = nullToZero(product.getProductQuantityAmount());
         BigDecimal soldQtyValue = soldQty;
@@ -249,6 +254,11 @@ public class PosReceiptService {
                 .priceDifference(lineTotal.subtract(normalLineTotal))
                 .saleUnit(item.getSaleUnit() == null ? null : ReceiptQuantity.normalize(item.getSaleUnit()))
                 .saleQuantity(item.getSaleQuantity())
+                .stockUnit(product.getUnit())
+                .saleUnitLabel(ReceiptQuantity.normalize(item.getSaleUnit()).equals("cup") ? PyiSaleConversion.LABEL :
+                        ReceiptQuantity.isViss(product.getUnit()) && ReceiptQuantity.isKyattha(item.getSaleUnit()) ? "\u1000\u103b\u1015\u103a\u101e\u102c\u1038" : product.getUnit())
+                .conversionFactorSnapshot(ReceiptQuantity.normalize(item.getSaleUnit()).equals("cup") ? PyiSaleConversion.STOCK_PER_UNIT :
+                    ReceiptQuantity.isViss(product.getUnit()) && ReceiptQuantity.isKyattha(item.getSaleUnit()) ? new BigDecimal("0.01") : BigDecimal.ONE)
                 .discountPercent(discount)
                 .taxable(taxable)
                 .lineTotal(lineTotal)
@@ -329,7 +339,7 @@ public class PosReceiptService {
             Long id;
             try { id = Long.valueOf(item.getProductId()); }
             catch (RuntimeException invalid) { throw reversalFailed("Receipt contains an invalid product reference"); }
-            if (id <= 0 || item.getQty() == null || item.getQty().signum() <= 0 || item.getQty().stripTrailingZeros().scale() > 2)
+            if (id <= 0 || item.getQty() == null || item.getQty().signum() <= 0 || item.getQty().stripTrailingZeros().scale() > QuantityPolicy.scale(item.getStockUnit()))
                 throw new ReceiptVoidException(org.springframework.http.HttpStatus.CONFLICT, "INVALID_REVERSAL_QUANTITY", "Receipt contains an invalid stock quantity");
             quantities.merge(id, item.getQty(), BigDecimal::add);
         }
@@ -426,6 +436,9 @@ public class PosReceiptService {
                 .priceDifference(item.getPriceDifference())
                 .saleUnit(item.getSaleUnit())
                 .saleQuantity(item.getSaleQuantity())
+                .stockUnit(item.getStockUnit())
+                .saleUnitLabel(item.getSaleUnitLabel())
+                .conversionFactorSnapshot(item.getConversionFactorSnapshot())
                 .discountPercent(nullToZero(item.getDiscountPercent()))
                 .taxable(item.getTaxable())
                 .lineTotal(nullToZero(item.getLineTotal()))

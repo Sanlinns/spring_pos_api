@@ -48,7 +48,7 @@ public class PosPriceOverridePolicy {
                 source = "CONFIG_ALLOWLIST";
             }
         }
-        String reason = !Set.of("SUPERMARKET", "FASHION", "FRUIT", "BOTH").contains(String.valueOf(actor.shop().getBusinessType()))
+        String reason = !Set.of("SUPERMARKET", "MINI_SHOP", "FASHION", "FRUIT", "BOTH").contains(String.valueOf(actor.shop().getBusinessType()))
                 ? "BUSINESS_TYPE_NOT_SUPPORTED" : !enabled ? "SHOP_DISABLED" : !granted
                 ? ("DATABASE_REVOKED".equals(source) ? "PERMISSION_REVOKED" : "ACCOUNT_GRANT_REQUIRED") : "ALLOWED";
         return new Access(actor.getShopId(), actor.principal().accountType().name(), actor.principal().accountId(), owner,

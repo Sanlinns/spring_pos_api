@@ -28,6 +28,9 @@ public class ReceiptItemResponse {
     private BigDecimal priceDifference;
     private String saleUnit;
     private BigDecimal saleQuantity;
+    private String stockUnit;
+    private String saleUnitLabel;
+    private BigDecimal conversionFactorSnapshot;
     private BigDecimal discountPercent;
     private Boolean taxable;
     private BigDecimal lineTotal;

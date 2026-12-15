@@ -46,22 +46,22 @@ public class Product {
     @Column(name = "average_inventory_cost", precision = 24, scale = 8)
     private BigDecimal averageInventoryCost;
 
-    @Column(name = "product_quantity_amount", nullable = false, precision = 12, scale = 2)
+    @Column(name = "product_quantity_amount", nullable = false, precision = 13, scale = 3)
     private BigDecimal productQuantityAmount;
 
-    @Column(nullable = false, precision = 19, scale = 2)
+    @Column(nullable = false, precision = 20, scale = 3)
     private BigDecimal openingBalance;
 
-    @Column(nullable = false, precision = 19, scale = 2)
+    @Column(nullable = false, precision = 20, scale = 3)
     private BigDecimal totalStock;
 
-    @Column(nullable = false, precision = 19, scale = 2)
+    @Column(nullable = false, precision = 20, scale = 3)
     private BigDecimal soldQuantity;
 
-    @Column(nullable = false, precision = 19, scale = 2)
+    @Column(nullable = false, precision = 20, scale = 3)
     private BigDecimal stockCorrection;
 
-    @Column(nullable = false, precision = 19, scale = 2)
+    @Column(nullable = false, precision = 20, scale = 3)
     private BigDecimal historicalSoldQuantity;
 
     @Column(nullable = false)
@@ -82,6 +82,10 @@ public class Product {
 
     @Column(name = "unit", length = 30)
     private String unit;
+
+    @Column(name="pyi_cup_enabled", nullable=false)
+    @Builder.Default
+    private boolean pyiCupEnabled=false;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "product_type", length = 32)

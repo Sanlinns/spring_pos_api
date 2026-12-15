@@ -34,7 +34,7 @@ public class PosReceiptItem {
     @Column(name = "product_name", nullable = false)
     private String productName;
 
-    @Column(nullable = false, precision = 12, scale = 2)
+    @Column(nullable = false, precision = 13, scale = 3)
     private BigDecimal qty;
 
     @Column(nullable = false, precision = 15, scale = 2)
@@ -60,8 +60,14 @@ public class PosReceiptItem {
     private BigDecimal priceDifference;
     @Column(name = "sale_unit", length = 30)
     private String saleUnit;
-    @Column(name = "sale_quantity", precision = 14, scale = 2)
+    @Column(name = "sale_quantity", precision = 15, scale = 3)
     private BigDecimal saleQuantity;
+    @Column(name="stock_unit", length=30)
+    private String stockUnit;
+    @Column(name="sale_unit_label", length=30)
+    private String saleUnitLabel;
+    @Column(name="conversion_factor_snapshot", precision=24, scale=8)
+    private BigDecimal conversionFactorSnapshot;
 
     @Column(name = "discount_percent", nullable = false, precision = 5, scale = 2)
     private BigDecimal discountPercent;

@@ -385,14 +385,19 @@ public class AuthService {
                 shop.getStatus() == null ? null : shop.getStatus().name(),
                 shop.getSubscriptionPlan(),
                 shop.getSubscriptionEndDate(),
-                featuresFrom(shopId, shop.getShopCode(), plan),
+                featuresFrom(shopId, shop.getShopCode(), plan, shop.getBusinessType()),
                 PlanLimitsDto.from(limits)
         );
     }
 
-    private PlanFeaturesDto featuresFrom(Long shopId, String shopCode, SubscriptionPlan plan) {
+    private PlanFeaturesDto featuresFrom(Long shopId, String shopCode, SubscriptionPlan plan, String businessType) {
         PlanFeaturesDto features = PlanFeaturesDto.from(plan);
         findShopFeature(shopId, shopCode).ifPresent(feature -> applyShopFeatureGates(features, feature));
+        if ("MINI_SHOP".equals(businessType)) {
+            features.setAllowRestaurant(false);
+            features.setAllowKitchen(false);
+            features.setAllowTableOrder(false);
+        }
         return features;
     }
 

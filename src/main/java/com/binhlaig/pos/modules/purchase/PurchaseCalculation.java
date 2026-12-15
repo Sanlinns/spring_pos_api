@@ -1,7 +1,8 @@
 package com.binhlaig.pos.modules.purchase;
 
+import com.binhlaig.pos.modules.product.QuantityPolicy;
+
 import java.math.*;
-import java.text.Normalizer;
 import java.util.*;
 import static com.binhlaig.pos.modules.purchase.PurchaseException.*;
 
@@ -28,22 +29,31 @@ public final class PurchaseCalculation {
             throw invalid("INVALID_PURCHASE_QUANTITY", "Positive stock quantity with at most two decimals required");
         return value;
     }
-    public static String unit(String value) {
-        return value == null ? "" : Normalizer.normalize(value.trim(), Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+    public static BigDecimal inventoryQuantity(BigDecimal value) {
+        try {
+            BigDecimal result=QuantityPolicy.quantity(value);
+            if(result.signum()<=0) throw new IllegalArgumentException("Positive quantity required");
+            return result;
+        } catch(IllegalArgumentException ex) { throw invalid("INVALID_PURCHASE_QUANTITY",ex.getMessage()); }
     }
-    public static boolean viss(String value) { return Set.of("ပိဿာ", "ပိသာ", "viss").contains(unit(value)); }
-    public static boolean kyattha(String value) { return Set.of("ကျပ်သား", "kyattha").contains(unit(value)); }
+    public static String unit(String value) {
+        return QuantityPolicy.normalize(value);
+    }
+    public static boolean viss(String value) { return QuantityPolicy.isViss(value); }
+    public static boolean kyattha(String value) { return QuantityPolicy.isKyattha(value); }
     public static BigDecimal conversion(String stock, String purchase, BigDecimal configured) {
         if(unit(stock).isEmpty() || unit(purchase).isEmpty()) throw invalid("INVALID_PURCHASE_UNIT", "Product stock unit is required");
-        if(unit(stock).equals(unit(purchase)) || (viss(stock) && viss(purchase))) return BigDecimal.ONE;
+        if(unit(stock).equals(unit(purchase)) || (viss(stock) && viss(purchase)) || (QuantityPolicy.isPyi(stock) && QuantityPolicy.isPyi(purchase))) return BigDecimal.ONE;
         if(viss(stock) && kyattha(purchase)) return new BigDecimal("0.01");
         if(kyattha(stock) && viss(purchase)) return new BigDecimal("100");
         if(configured == null || configured.signum()<=0) throw invalid("INVALID_PURCHASE_UNIT", "Configure a product-specific conversion first");
         return configured;
     }
     public static BigDecimal stockQuantity(BigDecimal purchased, BigDecimal factor, String stockUnit) {
-        quantity(purchased);
-        BigDecimal stock = quantity(purchased.multiply(factor));
+        if(QuantityPolicy.isPyi(stockUnit)) inventoryQuantity(purchased); else quantity(purchased);
+        BigDecimal stock = inventoryQuantity(purchased.multiply(factor));
+        try { QuantityPolicy.quantity(stock,stockUnit); }
+        catch(IllegalArgumentException ex) { throw invalid("INVALID_PURCHASE_QUANTITY",ex.getMessage()); }
         if(Set.of("ခု","ဘူး","ထုပ်","ပုလင်း","piece","pieces","bottle","bottles","pack","packs",
                 "package","packages","box","boxes","carton","cartons","kyattha","ကျပ်သား").contains(unit(stockUnit))
                 && stock.stripTrailingZeros().scale()>0)
@@ -70,6 +80,6 @@ public final class PurchaseCalculation {
         if(stock == null || stock.signum()<0) throw conflict("INVALID_PURCHASE_QUANTITY", "Invalid existing stock");
         if(stock.signum()>0 && oldCost == null) throw conflict("INVENTORY_COST_UNKNOWN", "Initialize reviewed opening inventory cost before receipt");
         return cost((stock.signum()==0 ? BigDecimal.ZERO : stock.multiply(cost(oldCost)))
-                .add(landed).divide(stock.add(quantity(received)), 8, RoundingMode.HALF_UP));
+                .add(landed).divide(stock.add(inventoryQuantity(received)), 8, RoundingMode.HALF_UP));
     }
 }

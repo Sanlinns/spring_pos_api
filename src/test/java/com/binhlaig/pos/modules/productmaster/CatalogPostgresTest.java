@@ -265,4 +265,14 @@ class CatalogPostgresTest {
         Files.writeString(Path.of("target/product-master-api-examples.json"),mapper.writerWithDefaultPrettyPrinter().writeValueAsString(examples)+"\n");
         assertThat(p.productMasterId()).isEqualTo(m.id()); assertThat(legacy.productMasterId()).isNull();
     }
+
+    @Test void pyiMasterCreationInheritsUnitImageAndFractionalOpeningStock() throws Exception {
+        var c=category();var m=master(c.id(),"Rice","pyi",null);
+        var created=products.create("RICE-PYI",null,new BigDecimal("6000"),new BigDecimal("25.125"),
+                null,null,null,null,BigDecimal.ZERO,null,null,null,null,null,null,null,null,null,null,m.id());
+        assertThat(created.unit()).isEqualTo("pyi");assertThat(created.productMasterId()).isEqualTo(m.id());
+        assertThat(created.product_quantity_amount()).isEqualByComparingTo("25.125");
+        assertThat(created.openingBalance()).isEqualByComparingTo("25.125");
+        assertThat(created.image_path()).isEqualTo(m.imagePath());assertThat(created.saleConversion()).isNull();
+    }
 }

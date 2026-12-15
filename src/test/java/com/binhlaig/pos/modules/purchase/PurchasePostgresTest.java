@@ -85,6 +85,10 @@ class PurchasePostgresTest {
         db.execute("alter table stock_movements add constraint chk_stock_movement_operation check(true),add constraint chk_stock_movement_direction check(true)");
         db.execute(Files.readString(Path.of("src/main/resources/db/migration/V70__shop_purchases.sql")));
         db.execute(Files.readString(Path.of("src/main/resources/db/migration/V71__purchase_returns.sql")));
+        db.execute("alter table products drop column pyi_cup_enabled");
+        db.execute("alter table pos_receipt_items drop column stock_unit,drop column sale_unit_label,drop column conversion_factor_snapshot");
+        db.execute(Files.readString(Path.of("src/main/resources/db/migration/V73__support_pyi_fractional_inventory_quantity.sql")));
+
     }
     @BeforeEach void fixture() {
         db.execute("truncate purchase_payments,purchase_items,purchases,purchase_number_sequences,suppliers,purchase_unit_conversions,purchase_cost_initializations,stock_movements,stock_requests,pos_receipt_items,pos_receipts,products,users,shops restart identity cascade");
@@ -481,5 +485,60 @@ class PurchasePostgresTest {
         db.update("update products set average_inventory_cost=null where id=?",product);
         sale.setRequestId(key()); pos.createReceipt(sale,user);
         assertThat(db.queryForObject("select count(*) from pos_receipt_items where unit_cost_at_sale is null and gross_profit is null",Long.class)).isEqualTo(1);
+    }
+
+    @Test void fractionalPyiPurchasesConfirmReturnAndReverseExactly() {
+        long rice=addProduct("Rice","pyi","0",null);
+        var d=draft(List.of(new Item(rice,n("10.125"),"pyi",CalculationMode.TOTAL_PRICE,null,n("50625"))),"50625");
+        assertThat(d.path("items").get(0).path("stockQuantity").decimalValue()).isEqualByComparingTo("10.125");
+        var c=confirm(d,null); assertThat(quantity(rice)).isEqualByComparingTo("10.125");
+        assertThat(db.queryForObject("select average_inventory_cost from products where id=?",BigDecimal.class,rice)).isEqualByComparingTo("5000.00000000");
+        var r=service.returnGoods(owner,c.path("id").asLong(),new ReturnGoods(key(),c.path("version").asLong(),"Partial return",null,n("625"),
+          List.of(new ReturnItem(c.path("items").get(0).path("id").asLong(),n("0.125")))));
+        assertThat(quantity(rice)).isEqualByComparingTo("10.000");
+        service.returnGoods(owner,c.path("id").asLong(),new ReturnGoods(key(),r.path("version").asLong(),"Return remainder",null,n("50000"),
+          List.of(new ReturnItem(c.path("items").get(0).path("id").asLong(),n("10")))));
+        assertThat(quantity(rice)).isEqualByComparingTo("0");
+        var unit=confirm(draft(List.of(item(rice,"10.125","pyi","5000")),"50625"),null);
+        assertThat(quantity(rice)).isEqualByComparingTo("10.125");
+        assertThat(unit.path("grandTotal").decimalValue()).isEqualByComparingTo("50625");
+        service.reverse(owner,unit.path("id").asLong(),new Reverse(key(),unit.path("version").asLong(),"Wrong delivery",null,n("50625")));
+        assertThat(quantity(rice)).isEqualByComparingTo("0");
+    }
+    @Test void concurrentCupCheckoutRetriesAndOversellingUseExistingLocks() throws Exception {
+        long rice=addProduct("Rice","pyi","0.125","5000");
+        db.update("update products set pyi_cup_enabled=true,product_price=6000 where id=?",rice);
+        var req=ReceiptCreateRequest.builder().requestId(key()).paymentMethod("CASH").items(List.of(
+          ReceiptItemRequest.builder().productId(""+rice).qty(n("0.125")).saleUnit("CUP").saleQuantity(n("1")).build())).build();
+        var actor=new AuthenticatedUserInfo(1L,null,"owner","Owner","ADMIN",10L,"S10","Shop",null);
+        parallel(()->pos.createReceipt(req,actor),()->pos.createReceipt(req,actor));
+        assertThat(quantity(rice)).isEqualByComparingTo("0");
+        assertThat(db.queryForObject("select count(*) from pos_receipts",Long.class)).isEqualTo(1);
+        assertThat(db.queryForObject("select qty from pos_receipt_items",BigDecimal.class)).isEqualByComparingTo("0.125");
+        req.setRequestId(key());
+        assertThatThrownBy(()->pos.createReceipt(req,actor)).isInstanceOf(ReceiptPricingException.class);
+        assertThat(quantity(rice)).isEqualByComparingTo("0");
+    }
+
+    @Test void eightCupReceiptsAndVoidRestoreExactHistoricalQuantityAfterDisablingConversion() {
+        long rice=addProduct("Rice","pyi","25.000","5000");
+        db.update("update products set pyi_cup_enabled=true,product_price=6000 where id=?",rice);
+        var actor=new AuthenticatedUserInfo(1L,null,"owner","Owner","ADMIN",10L,"S10","Shop",null);
+        ReceiptResponse first=null;
+        for(int i=0;i<8;i++) {
+            var req=ReceiptCreateRequest.builder().requestId(key()).paymentMethod("CASH").items(List.of(
+              ReceiptItemRequest.builder().productId(""+rice).qty(n("0.125")).saleUnit("CUP").saleQuantity(n("1")).build())).build();
+            var receipt=pos.createReceipt(req,actor);
+            if(i==0) {first=receipt;assertThat(quantity(rice)).isEqualByComparingTo("24.875");}
+        }
+        assertThat(quantity(rice)).isEqualByComparingTo("24.000");
+        db.update("update products set pyi_cup_enabled=false where id=?",rice);
+        var voided=pos.voidReceipt(first.getReceiptNo(),actor);
+        assertThat(voided.getStatus()).isEqualTo("VOIDED");
+        assertThat(quantity(rice)).isEqualByComparingTo("24.125");
+        assertThat(voided.getItems().getFirst().getConversionFactorSnapshot()).isEqualByComparingTo("0.125");
+        assertThat(voided.getItems().getFirst().getSaleQuantity()).isEqualByComparingTo("1");
+        pos.voidReceipt(first.getReceiptNo(),actor);
+        assertThat(quantity(rice)).isEqualByComparingTo("24.125");
     }
 }

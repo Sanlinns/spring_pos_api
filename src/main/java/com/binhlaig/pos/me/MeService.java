@@ -130,7 +130,7 @@ public class MeService {
                 .shopStatus(shop != null && shop.getStatus() != null ? shop.getStatus().name() : FALLBACK_STATUS)
                 .subscriptionPlan(shop != null && trimToNull(shop.getSubscriptionPlan()) != null ? shop.getSubscriptionPlan() : FALLBACK_PLAN)
                 .subscriptionEndDate(shop == null ? null : shop.getSubscriptionEndDate())
-                .features(featuresFrom(user.getShopId(), shop != null ? shop.getShopCode() : user.getShopCode(), plan.orElse(null)))
+                .features(featuresFrom(user.getShopId(), shop != null ? shop.getShopCode() : user.getShopCode(), plan.orElse(null), shop != null ? shop.getBusinessType() : businessTypeName(user)))
                 .limits(plan.map(this::limitsFrom).orElseGet(this::fallbackLimits))
                 .usage(currentUsage(user.getShopId()))
                 .build();
@@ -193,7 +193,7 @@ public class MeService {
         return code == null ? FALLBACK_PLAN : code.toUpperCase();
     }
 
-    private PlanFeaturesDto featuresFrom(Long shopId, String shopCode, SubscriptionPlan plan) {
+    private PlanFeaturesDto featuresFrom(Long shopId, String shopCode, SubscriptionPlan plan, String businessType) {
         PlanFeaturesDto features = plan == null
                 ? fallbackFeatures()
                 : PlanFeaturesDto.builder()
@@ -204,6 +204,11 @@ public class MeService {
                         .allowTableOrder(Boolean.TRUE.equals(plan.getAllowTableOrder()))
                         .build();
         findShopFeature(shopId, shopCode).ifPresent(feature -> applyShopFeatureGates(features, feature));
+        if ("MINI_SHOP".equals(businessType)) {
+            features.setAllowRestaurant(false);
+            features.setAllowKitchen(false);
+            features.setAllowTableOrder(false);
+        }
         return features;
     }
 

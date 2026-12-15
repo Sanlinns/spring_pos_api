@@ -372,6 +372,9 @@ public class ProductService {
 
         if (unit != null) {
             if (!java.util.Objects.equals(p.getUnit(), validateUnit(unit))) p.setAverageInventoryCost(null);
+            if (p.isPyiCupEnabled() && !QuantityPolicy.isPyi(unit))
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Disable pyi sale conversion before changing unit");
+            if(p.getProductQuantityAmount()!=null) QuantityPolicy.quantity(p.getProductQuantityAmount(),unit);
             p.setUnit(validateUnit(unit));
         }
 

@@ -127,6 +127,7 @@ public class PlanLimitService {
     @Transactional(readOnly = true)
     public void assertCanUseRestaurant(Long shopId) {
         Shop shop = findShop(shopId);
+        if ("MINI_SHOP".equals(shop.getBusinessType())) throw new FeatureDisabledException();
         SubscriptionPlan plan = getCurrentPlanForShop(shopId);
         boolean enabled = Boolean.TRUE.equals(plan.getAllowRestaurant())
                 || shopFeatureRepository.findByShopId(shopId)
@@ -143,6 +144,7 @@ public class PlanLimitService {
     @Transactional(readOnly = true)
     public void assertCanUseKitchen(Long shopId) {
         Shop shop = findShop(shopId);
+        if ("MINI_SHOP".equals(shop.getBusinessType())) throw new FeatureDisabledException();
         SubscriptionPlan plan = getCurrentPlanForShop(shopId);
         boolean enabled = Boolean.TRUE.equals(plan.getAllowKitchen())
                 || shopFeatureRepository.findByShopId(shopId)
@@ -167,6 +169,7 @@ public class PlanLimitService {
     @Transactional(readOnly = true)
     public void assertCanUseTableOrder(Long shopId) {
         Shop shop = findShop(shopId);
+        if ("MINI_SHOP".equals(shop.getBusinessType())) throw new FeatureDisabledException();
         SubscriptionPlan plan = getCurrentPlanForShop(shopId);
         boolean enabled = Boolean.TRUE.equals(plan.getAllowTableOrder())
                 || shopFeatureRepository.findByShopId(shopId)
