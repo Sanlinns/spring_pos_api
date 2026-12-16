@@ -17,10 +17,35 @@ import java.util.*;
 @RestControllerAdvice
 @Slf4j
 public class GlobalExceptionHandler {
+    @ExceptionHandler(com.binhlaig.pos.notes.NoteException.class)
+    public ResponseEntity<?> handleNote(com.binhlaig.pos.notes.NoteException ex,HttpServletRequest request) {
+        return error(HttpStatus.valueOf(ex.getStatusCode().value()),ex.getCode(),ex.getReason(),request);
+    }
+
     @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
     public ResponseEntity<?> handleUploadSize(org.springframework.web.multipart.MaxUploadSizeExceededException ex,HttpServletRequest request) {
+        if (com.binhlaig.pos.notes.share.NotePublicPaths.publicPost(request))
+            return error(HttpStatus.PAYLOAD_TOO_LARGE,"IMAGE_TOO_LARGE","Image or request exceeds the size limit.",request);
+        if (com.binhlaig.pos.notes.NoteSecurity.isImages(request))
+            return error(HttpStatus.PAYLOAD_TOO_LARGE,"IMAGE_TOO_LARGE","Image exceeds the upload size limit.",request);
         return error(HttpStatus.BAD_REQUEST,"INVALID_PRODUCT_IMAGE","Uploaded image exceeds the permitted size",request);
     }
+    @ExceptionHandler(org.springframework.web.multipart.MultipartException.class)
+    public ResponseEntity<?> handleMultipart(org.springframework.web.multipart.MultipartException ex, HttpServletRequest request) {
+        if (com.binhlaig.pos.notes.share.NotePublicPaths.publicPost(request))
+            return error(HttpStatus.BAD_REQUEST,"INVALID_IMAGE","Invalid multipart image request.",request);
+        if (com.binhlaig.pos.notes.NoteSecurity.isImages(request))
+            return error(HttpStatus.BAD_REQUEST,"INVALID_IMAGE","Invalid multipart image request.",request);
+        return error(HttpStatus.BAD_REQUEST,"INVALID_REQUEST","Invalid multipart request",request);
+    }
+
+    @ExceptionHandler(org.springframework.web.multipart.support.MissingServletRequestPartException.class)
+    public ResponseEntity<?> handleMissingPart(org.springframework.web.multipart.support.MissingServletRequestPartException ex, HttpServletRequest request) {
+        if (com.binhlaig.pos.notes.NoteSecurity.isImages(request))
+            return error(HttpStatus.BAD_REQUEST,"INVALID_IMAGE","Upload exactly one file per request.",request);
+        return error(HttpStatus.BAD_REQUEST,"INVALID_REQUEST","Missing multipart field",request);
+    }
+
     @ExceptionHandler(com.binhlaig.pos.modules.productcategory.CatalogException.class)
     public ResponseEntity<?> handleCatalog(com.binhlaig.pos.modules.productcategory.CatalogException ex,HttpServletRequest request) {
         return error(HttpStatus.valueOf(ex.getStatusCode().value()),ex.getCode(),ex.getReason(),request);
@@ -91,6 +116,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler({PessimisticLockingFailureException.class, ObjectOptimisticLockingFailureException.class})
     public ResponseEntity<?> handleConcurrentUpdate(Exception ex, HttpServletRequest request) {
+        if (isNote(request)) return error(HttpStatus.CONFLICT,"NOTE_VERSION_CONFLICT","This note was updated on another device.",request);
         if (isCheckout(request)) return uncertainCheckout(HttpStatus.CONFLICT, "CONCURRENT_UPDATE", request);
         return error(HttpStatus.CONFLICT, "CONCURRENT_UPDATE",
                 "The order changed concurrently; refresh it before retrying", request);
@@ -103,11 +129,15 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<?> handleBadRequest(IllegalArgumentException ex, HttpServletRequest request) {
+        if (com.binhlaig.pos.notes.NoteSecurity.isImages(request)) return error(HttpStatus.INTERNAL_SERVER_ERROR,"IMAGE_STORAGE_ERROR","Unable to access private image storage.",request);
+        if (isNote(request)) return error(HttpStatus.INTERNAL_SERVER_ERROR,"NOTE_INTERNAL_ERROR","Unable to complete note request.",request);
         return error(HttpStatus.BAD_REQUEST, "BAD_REQUEST", safeMessage(ex), request);
     }
 
     @ExceptionHandler(IllegalStateException.class)
     public ResponseEntity<?> handleConflict(IllegalStateException ex, HttpServletRequest request) {
+        if (com.binhlaig.pos.notes.NoteSecurity.isImages(request)) return error(HttpStatus.INTERNAL_SERVER_ERROR,"IMAGE_STORAGE_ERROR","Unable to access private image storage.",request);
+        if (isNote(request)) return error(HttpStatus.INTERNAL_SERVER_ERROR,"NOTE_INTERNAL_ERROR","Unable to complete note request.",request);
         return error(HttpStatus.CONFLICT, "CONFLICT", safeMessage(ex), request);
     }
 
@@ -118,6 +148,12 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(RuntimeException.class)
     public ResponseEntity<?> handleRuntime(RuntimeException ex, HttpServletRequest request) {
+        if (com.binhlaig.pos.notes.share.NotePublicPaths.sensitive(request)) return error(HttpStatus.INTERNAL_SERVER_ERROR,"PUBLIC_NOTE_SUBMISSION_FAILED","Unable to process note submission.",request);
+        if (isNote(request) && (ex instanceof org.springframework.dao.OptimisticLockingFailureException
+                || ex instanceof jakarta.persistence.OptimisticLockException))
+            return error(HttpStatus.CONFLICT,"NOTE_VERSION_CONFLICT","This note was updated on another device.",request);
+        if (com.binhlaig.pos.notes.NoteSecurity.isImages(request)) return error(HttpStatus.INTERNAL_SERVER_ERROR,"IMAGE_STORAGE_ERROR","Unable to access private image storage.",request);
+        if (isNote(request)) return error(HttpStatus.INTERNAL_SERVER_ERROR,"NOTE_INTERNAL_ERROR","Unable to complete note request.",request);
         log.warn("Request failed: path={}", request.getRequestURI(), ex);
         if(isCatalog(request)) return error(HttpStatus.INTERNAL_SERVER_ERROR,"INTERNAL_SERVER_ERROR","Unexpected catalog operation failure",request);
         if (isPurchase(request)) return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_SERVER_ERROR", "Unexpected purchase operation failure", request);
@@ -136,6 +172,9 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<?> handleAny(Exception ex, HttpServletRequest request) {
+        if (com.binhlaig.pos.notes.share.NotePublicPaths.sensitive(request)) return error(HttpStatus.INTERNAL_SERVER_ERROR,"PUBLIC_NOTE_SUBMISSION_FAILED","Unable to process note submission.",request);
+        if (com.binhlaig.pos.notes.NoteSecurity.isImages(request)) return error(HttpStatus.INTERNAL_SERVER_ERROR,"IMAGE_STORAGE_ERROR","Unable to access private image storage.",request);
+        if (isNote(request)) return error(HttpStatus.INTERNAL_SERVER_ERROR,"NOTE_INTERNAL_ERROR","Unable to complete note request.",request);
         log.error("Unhandled request failure: path={}", request.getRequestURI(), ex);
         if (isCheckout(request)) return uncertainCheckout(HttpStatus.SERVICE_UNAVAILABLE, "CHECKOUT_OUTCOME_UNKNOWN", request);
         return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_SERVER_ERROR", "Unexpected server error", request);
@@ -157,6 +196,8 @@ public class GlobalExceptionHandler {
         return message == null || message.isBlank() ? "Request failed" : message;
     }
 
+    private boolean isNote(HttpServletRequest request) { return com.binhlaig.pos.notes.NoteSecurity.isNotes(request); }
+
     private boolean isCheckout(HttpServletRequest request) {
         return "POST".equalsIgnoreCase(request.getMethod())
                 && (request.getContextPath() + "/api/pos/receipts").equals(request.getRequestURI());
@@ -176,6 +217,8 @@ public class GlobalExceptionHandler {
             org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class,
             org.springframework.web.bind.MissingServletRequestParameterException.class})
     public ResponseEntity<?> handleMalformedRequest(Exception ex, HttpServletRequest request) {
+        if (com.binhlaig.pos.notes.NoteSecurity.isImages(request)) return error(HttpStatus.BAD_REQUEST,"INVALID_IMAGE","Invalid image request.",request);
+        if (isNote(request)) return error(HttpStatus.BAD_REQUEST,"NOTE_INVALID_REQUEST","Malformed JSON or invalid request parameter",request);
         return error(HttpStatus.BAD_REQUEST,"INVALID_REQUEST",ex instanceof org.springframework.web.HttpMediaTypeNotSupportedException
                 ? "Unsupported request content type" : "Malformed JSON or invalid request parameter",request);
     }

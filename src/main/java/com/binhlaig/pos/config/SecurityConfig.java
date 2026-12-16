@@ -56,7 +56,7 @@
 //    }
 //
 //    @Bean
-//    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+//    public SecurityFilterChain filterChain(HttpSecurity http, com.binhlaig.pos.notes.share.NotePublicAccessFilter notePublicFilter) throws Exception {
 //        return http
 //                .csrf(csrf -> csrf.disable())
 //
@@ -186,7 +186,7 @@ public class SecurityConfig {
                 .toList();
         config.setAllowedOrigins(origins);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "Origin", "X-Setup-Key", "X-Device-ID", "X-Device-Name", "Idempotency-Key"));
+        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "Origin", "X-Setup-Key", "X-Device-ID", "X-Device-Name", "Idempotency-Key", "X-Note-Share-Token"));
         config.setExposedHeaders(List.of("Authorization"));
         config.setAllowCredentials(true);
 
@@ -196,7 +196,7 @@ public class SecurityConfig {
     }
 
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain filterChain(HttpSecurity http, com.binhlaig.pos.notes.share.NotePublicAccessFilter notePublicFilter) throws Exception {
         return http
                 .csrf(csrf -> csrf.disable())
 
@@ -213,6 +213,8 @@ public class SecurityConfig {
 
                         // public basic paths
                         .requestMatchers("/", "/error", "/favicon.ico").permitAll()
+
+                        .requestMatchers(HttpMethod.POST, "/api/public/notes/info", "/api/public/notes/submit").permitAll()
 
                         // public authentication endpoints
                         .requestMatchers(HttpMethod.POST,
@@ -256,7 +258,8 @@ public class SecurityConfig {
                                         com.binhlaig.pos.calendar.CalendarEntrySecurityError.unauthorized(
                                                 req, res, "UNAUTHORIZED", "Unauthorized");
                                     } else {
-                                        if (req.getRequestURI().startsWith(req.getContextPath()+"/api/purchases")
+                                        if (com.binhlaig.pos.notes.NoteSecurity.isNotes(req)
+                                                || req.getRequestURI().startsWith(req.getContextPath()+"/api/purchases")
                                                 || req.getRequestURI().startsWith(req.getContextPath()+"/api/suppliers")
                                                 || req.getRequestURI().startsWith(req.getContextPath()+"/api/product-categories")
                                                 || req.getRequestURI().startsWith(req.getContextPath()+"/api/product-masters")) {
@@ -270,6 +273,7 @@ public class SecurityConfig {
                 )
 
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(notePublicFilter, JwtAuthFilter.class)
                 .build();
     }
 }

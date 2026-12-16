@@ -4,3 +4,6 @@
 !.env.example
 .git
 target
+
+# Private Notes image bytes must not be sent as Docker build context.
+private-note-images/

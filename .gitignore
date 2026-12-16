@@ -41,3 +41,6 @@ build/
 .vscode/
 
 !.env.office.example
+
+# Private notes image bytes must never be committed.
+private-note-images/

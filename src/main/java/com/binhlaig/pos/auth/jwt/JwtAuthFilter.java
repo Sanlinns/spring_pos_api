@@ -45,7 +45,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI().substring(request.getContextPath().length());
-        return path.equals("/api/sheet") || path.startsWith("/api/sheet/");
+        return path.equals("/api/sheet") || path.startsWith("/api/sheet/")
+                || com.binhlaig.pos.notes.share.NotePublicPaths.publicPost(request);
     }
 
     @Override
@@ -318,6 +319,13 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     ) throws IOException {
         SecurityContextHolder.clearContext();
 
+        if (com.binhlaig.pos.notes.NoteSecurity.isNotes(request)) {
+            response.setStatus(401);
+            response.setContentType("application/json");
+            response.setHeader("Cache-Control","no-store, private");
+            response.getWriter().write("{\"status\":401,\"code\":\"UNAUTHORIZED\",\"message\":\"Authentication required\"}");
+            return;
+        }
         if (request.getRequestURI().startsWith("/api/calendar/")) {
             com.binhlaig.pos.calendar.CalendarEntrySecurityError.unauthorized(request, response, error, message);
             return;

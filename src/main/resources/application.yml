@@ -7,8 +7,9 @@ spring:
     import: optional:file:./.env.office[.properties]
   servlet:
     multipart:
-      max-file-size: 5MB
-      max-request-size: 6MB
+      max-file-size: 10MB
+      max-request-size: 101MB
+      file-size-threshold: 0
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/posdb}
     username: ${SPRING_DATASOURCE_USERNAME:posuser}
@@ -40,6 +41,22 @@ management:
         include: health,info
 
 app:
+  notes:
+    public-share:
+      max-request-bytes: ${NOTES_PUBLIC_MAX_REQUEST_BYTES:105906176}
+      ip-submissions-per-window: ${NOTES_PUBLIC_IP_RATE:20}
+      link-submissions-per-window: ${NOTES_PUBLIC_LINK_RATE:60}
+      info-per-window: ${NOTES_PUBLIC_INFO_RATE:120}
+      rate-window-seconds: ${NOTES_PUBLIC_RATE_WINDOW_SECONDS:60}
+    # Must remain OUTSIDE app.upload.dir because /uploads/** is publicly served.
+    storage-path: ${NOTES_STORAGE_PATH:./private-note-images}
+    max-image-size: ${NOTES_MAX_IMAGE_SIZE:10485760}
+    max-images-per-note: ${NOTES_MAX_IMAGES_PER_NOTE:30}
+    max-image-dimension: 8192
+    max-decoded-pixels: 20000000
+    orphan-grace-seconds: ${NOTES_ORPHAN_GRACE_SECONDS:86400}
+    cleanup-interval-ms: ${NOTES_CLEANUP_INTERVAL_MS:3600000}
+    cleanup-enabled: ${NOTES_CLEANUP_ENABLED:true}
   factory:
     costing:
       photo-dir: ${FACTORY_COSTING_PHOTO_DIR:./private-costing-photos}
