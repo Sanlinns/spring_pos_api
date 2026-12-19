@@ -320,6 +320,26 @@ public class AuthService {
         return new LoginResult(staffResponse(staff, user, issued.session().id().toString()), issued.refreshToken(), issued.session().expiresAt());
     }
 
+    /** Internal face result redemption only; caller must atomically validate and consume a server grant. */
+    @Transactional
+    public LoginResult staffSessionAfterFaceGrant(long staffPrimaryKey, long shopId, String deviceId, String deviceName, ClientMetadata metadata) {
+        Staff member = staffRepository.findByIdAndShopId(staffPrimaryKey, shopId)
+                .orElseThrow(() -> new com.binhlaig.pos.face.exception.FaceException(com.binhlaig.pos.face.exception.FaceErrorCode.FACE_STAFF_UNAVAILABLE));
+        sessions.lockAccount(member);
+        if (!java.util.Objects.equals(member.getShopId(), shopId) || "inactive".equalsIgnoreCase(member.getStatus() == null ? "" : member.getStatus().trim()))
+            throw new com.binhlaig.pos.face.exception.FaceException(com.binhlaig.pos.face.exception.FaceErrorCode.FACE_STAFF_UNAVAILABLE);
+        User owner = userRepository.findFirstByShopId(shopId).orElseThrow();
+        var issued = sessions.create("STAFF", member.getId(), member.getShopId(), deviceId, deviceName, metadata);
+        var response = staffResponse(member, owner, issued.session().id().toString());
+        response.setRole(switch (member.getRole() == null ? "" : member.getRole().trim().toUpperCase(java.util.Locale.ROOT)) {
+            case "CASHIER" -> "CASHIER";
+            case "KITCHEN" -> "KITCHEN";
+            case "MANAGER" -> "STAFF_MANAGER";
+            default -> "STAFF";
+        });
+        return new LoginResult(response, issued.refreshToken(), issued.session().expiresAt());
+    }
+
     // Keep rotation and response construction atomic. Both boundaries commit replay revocation.
     @Transactional(noRollbackFor = com.binhlaig.pos.auth.session.SessionService.RefreshReplay.class)
     public LoginResult refresh(String rawToken) {

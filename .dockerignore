@@ -7,3 +7,11 @@ target
 
 # Private Notes image bytes must not be sent as Docker build context.
 private-note-images/
+
+# Model weights and biometric material are external read-only runtime inputs.
+**/*.onnx
+**/*.onnx.data
+models/face/
+tmp/face/
+private-face-images/
+biometric-test-data/

@@ -44,3 +44,14 @@ build/
 
 # Private notes image bytes must never be committed.
 private-note-images/
+
+# Models and local biometric material must not enter version control.
+*.onnx
+*.onnx.data
+models/face/
+tmp/face/
+private-face-images/
+biometric-test-data/
+.env.face*
+# Official MIT-licensed arithmetic graph; contains no biometric data or weights.
+!src/test/resources/face/mul_1.onnx

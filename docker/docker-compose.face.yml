@@ -1,0 +1,12 @@
+# Optional override; the ordinary deployment never needs a model directory.
+services:
+  api:
+    environment:
+      FACE_MODEL_DIRECTORY: /app/models/face
+    volumes:
+      - type: bind
+        source: ../models/face
+        target: /app/models/face
+        read_only: true
+        bind:
+          create_host_path: false

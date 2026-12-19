@@ -17,6 +17,11 @@ import java.util.*;
 @RestControllerAdvice
 @Slf4j
 public class GlobalExceptionHandler {
+    @ExceptionHandler(com.binhlaig.pos.face.exception.FaceException.class)
+    public ResponseEntity<?> handleFace(com.binhlaig.pos.face.exception.FaceException ex, HttpServletRequest request) {
+        return error(HttpStatus.valueOf(ex.getStatusCode().value()), ex.getCode().name(), ex.getReason(), request);
+    }
+
     @ExceptionHandler(com.binhlaig.pos.notes.NoteException.class)
     public ResponseEntity<?> handleNote(com.binhlaig.pos.notes.NoteException ex,HttpServletRequest request) {
         return error(HttpStatus.valueOf(ex.getStatusCode().value()),ex.getCode(),ex.getReason(),request);

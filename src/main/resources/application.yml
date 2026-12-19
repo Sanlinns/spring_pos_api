@@ -100,3 +100,21 @@ office:
     audience: ${OFFICE_JWT_AUDIENCE:binhlaig-sheet-api}
 sheet:
   max-payload-bytes: ${SHEET_MAX_PAYLOAD_BYTES:10485760}
+
+# Optional isolated CPU infrastructure. No files are downloaded and no native runtime is loaded when disabled.
+face:
+  auth-enabled: ${FACE_AUTH_ENABLED:false}
+  model-directory: ${FACE_MODEL_DIRECTORY:./models/face}
+  detection-model: ${FACE_DETECTION_MODEL:face-detection.onnx}
+  embedding-model: ${FACE_EMBEDDING_MODEL:face-embedding.onnx}
+  liveness-model: ${FACE_LIVENESS_MODEL:face-liveness.onnx}
+  max-image-size-mb: ${FACE_MAX_IMAGE_SIZE_MB:5}
+  max-image-width: ${FACE_MAX_IMAGE_WIDTH:1920}
+  max-image-height: ${FACE_MAX_IMAGE_HEIGHT:1920}
+  inference-threads: ${FACE_INFERENCE_THREADS:2}
+  max-concurrent-requests: ${FACE_MAX_CONCURRENT_REQUESTS:2}
+  verification-threshold: ${FACE_VERIFICATION_THRESHOLD:}
+  calibration-id: ${FACE_CALIBRATION_ID:}
+  calibration-model-version: ${FACE_CALIBRATION_MODEL_VERSION:}
+  template-keys-json: ${FACE_TEMPLATE_KEYS_JSON:}
+  template-active-key-version: ${FACE_TEMPLATE_ACTIVE_KEY_VERSION:}
