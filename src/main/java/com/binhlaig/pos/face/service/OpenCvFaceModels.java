@@ -23,6 +23,26 @@ public final class OpenCvFaceModels implements FaceDetectionService, FaceEmbeddi
         catch (FaceException ex) { return false; }
     }
 
+    /** Synthetic functional probe, never enrollment, PAD or biometric accuracy validation. */
+    void validateInference(FaceModelType type) {
+        if(type==FACE_LIVENESS) throw new FaceException(FACE_LIVENESS_UNAVAILABLE);
+        var image=new BufferedImage(640,640,BufferedImage.TYPE_INT_RGB);
+        try {
+            if(type==FACE_DETECTION) {
+                try {detectExactlyOne(image);throw new FaceException(FACE_MODEL_INVALID);}
+                catch(FaceException ex){if(ex.getCode()!=FACE_NOT_DETECTED)throw ex;}
+            } else {
+                var points=List.of(new Point(38.2946,51.6963),new Point(73.5318,51.5014),new Point(56.0252,71.7366),
+                        new Point(41.5493,92.3655),new Point(70.7299,92.2041));
+                try(var embedding=generate(image,new Detection(0,0,112,112,points,new Quality(true,List.of())))) {
+                    float[] values=embedding.values();
+                    try {if(values.length!=128)throw new FaceException(FACE_MODEL_INCOMPATIBLE);}
+                    finally {Arrays.fill(values,0);}
+                }
+            }
+        } finally {image.flush();}
+    }
+
     private FaceModelMetadata schema(FaceModelType type, String digest) {
         models.requireModel(type);
         var metadata = models.metadata(type).orElseThrow(() -> new FaceException(FACE_SERVICE_UNAVAILABLE));

@@ -22,4 +22,7 @@ public record AdminShopResponse(
         ShopRegion region,
         String timezone
 ) {
-}
+    public String getCurrencyCode() { return com.binhlaig.pos.shop.RegionCurrency.forRegion(region).code(); }
+    public String getCurrencySymbol() { return com.binhlaig.pos.shop.RegionCurrency.forRegion(region).symbol(); }
+    public int getCurrencyDecimalDigits() { return com.binhlaig.pos.shop.RegionCurrency.forRegion(region).digits(); }
+    public String getCurrencyPosition() { return com.binhlaig.pos.shop.RegionCurrency.forRegion(region).position(); }}

@@ -18,10 +18,10 @@ public class FaceException extends ResponseStatusException {
         return switch (code) {
             case FACE_IMAGE_TOO_LARGE -> HttpStatus.PAYLOAD_TOO_LARGE;
             case FACE_SERVICE_BUSY, FACE_RATE_LIMITED -> HttpStatus.TOO_MANY_REQUESTS;
-            case FACE_CONSENT_REQUIRED -> HttpStatus.BAD_REQUEST;
+            case FACE_CONSENT_REQUIRED, FACE_SETTINGS_INVALID -> HttpStatus.BAD_REQUEST;
             case FACE_FORBIDDEN -> HttpStatus.FORBIDDEN;
             case FACE_STAFF_UNAVAILABLE, FACE_NOT_REGISTERED -> HttpStatus.NOT_FOUND;
-            case FACE_CHALLENGE_INVALID, FACE_MODEL_VERSION_MISMATCH -> HttpStatus.CONFLICT;
+            case FACE_CHALLENGE_INVALID, FACE_MODEL_VERSION_MISMATCH, FACE_SETTINGS_CONFLICT -> HttpStatus.CONFLICT;
             case FACE_IMAGE_EMPTY, FACE_IMAGE_INVALID, FACE_IMAGE_UNSUPPORTED,
                  FACE_NOT_DETECTED, FACE_MULTIPLE_DETECTED, FACE_QUALITY_LOW -> HttpStatus.BAD_REQUEST;
             case FACE_LIVENESS_FAILED, FACE_VERIFICATION_FAILED -> HttpStatus.FORBIDDEN;
@@ -32,6 +32,17 @@ public class FaceException extends ResponseStatusException {
     private static String message(FaceErrorCode code) {
         return switch (code) {
             case FACE_AUTH_DISABLED -> "Face authentication is disabled.";
+            case FACE_SHOP_DISABLED -> "Face authentication is disabled for this shop.";
+            case FACE_SETTINGS_UNAVAILABLE -> "Face settings or registration statistics are unavailable.";
+            case FACE_SETTINGS_CONFLICT -> "Face settings changed. Reload before updating.";
+            case FACE_SETTINGS_INVALID -> "Invalid face settings request.";
+            case FACE_MODEL_NOT_VALIDATED -> "Face models require biometric validation before authentication can be enabled.";
+            case FACE_MODEL_MISSING -> "A required face model is missing.";
+            case FACE_MODEL_INVALID -> "A required face model is invalid.";
+            case FACE_MODEL_INCOMPATIBLE -> "A required face model is incompatible.";
+            case FACE_MODEL_LOAD_FAILED -> "A required face model could not be loaded.";
+            case FACE_ENCRYPTION_UNAVAILABLE -> "Dedicated face template encryption is unavailable.";
+            case FACE_THRESHOLD_UNAVAILABLE -> "A calibrated face verification policy is unavailable.";
             case FACE_FORBIDDEN -> "Face operation is not authorized.";
             case FACE_STAFF_UNAVAILABLE -> "Active staff membership is required.";
             case FACE_CONSENT_REQUIRED -> "Explicit staff enrollment consent is required.";

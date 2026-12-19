@@ -2,7 +2,7 @@ package com.binhlaig.pos.admin;
 
 public enum ShopRegion {
     MYANMAR("Asia/Yangon"),
-    JAPAN("Asia/Tokyo");
+    JAPAN("Asia/Tokyo"), THAILAND("Asia/Bangkok");
 
     private final String timezone;
 

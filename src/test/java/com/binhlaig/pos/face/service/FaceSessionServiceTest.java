@@ -41,4 +41,11 @@ class FaceSessionServiceTest {
         assertThatThrownBy(()->service.redeem(authentication,2,token,"installation","Till",ClientMetadata.EMPTY)).isInstanceOf(FaceException.class);
         verifyNoInteractions(store,auth,sessions);
     }
+    @Test void disabledShopCannotRedeemEvenWithMockedProvidersReady() {
+        when(access.actor(authentication,false)).thenReturn(actor);
+        doThrow(new FaceException(FaceErrorCode.FACE_SHOP_DISABLED)).when(workflow).requireShop(actor);
+        assertThatThrownBy(()->service.redeem(authentication,2,token,"installation","Till",ClientMetadata.EMPTY))
+                .isInstanceOfSatisfying(FaceException.class,ex->assertThat(ex.getCode()).isEqualTo(FaceErrorCode.FACE_SHOP_DISABLED));
+        verifyNoInteractions(store,auth,sessions);
+    }
 }

@@ -23,7 +23,7 @@ public class FaceSessionService {
     public AuthService.LoginResult redeem(Authentication authentication,long staffId,String result,String deviceId,String deviceName,ClientMetadata metadata) {
         var actor=access.actor(authentication,false);access.target(actor,staffId,false,true);
         access.requireDevice(actor,deviceId);
-        availability.require(true);workflow.rate(actor,staffId);
+        availability.require(true);workflow.requireShop(actor);workflow.rate(actor,staffId);
         store.redeem(actor,staffId,FaceTokens.hash(result));
         var issuedSession=auth.staffSessionAfterFaceGrant(staffId,actor.shopId(),deviceId,deviceName,metadata);
         // Shared POS handoff must not leave an owner bearer token valid in the cashier's browser.

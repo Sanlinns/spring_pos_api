@@ -29,18 +29,21 @@ class FaceWorkflowTest {
     FaceDetectionService detection=mock(FaceDetectionService.class);
     FaceEmbeddingService embeddings=mock(FaceEmbeddingService.class);
     FaceLivenessService liveness=mock(FaceLivenessService.class);
+    FaceSettingsService settings=mock(FaceSettingsService.class);
     AccountPrincipal actor=new AccountPrincipal(AccountPrincipal.AccountType.USER,1L,10L,UUID.randomUUID());
     UsernamePasswordAuthenticationToken auth=new UsernamePasswordAuthenticationToken(actor,null,List.of());
     MockMultipartFile upload=new MockMultipartFile("image",new byte[]{1});
     String token=FaceTokens.create();
     UUID profileId=UUID.randomUUID();
-    FaceWorkflow workflow=new FaceWorkflow(properties,models,availability,access,store,cipher,images,detection,embeddings,liveness);
+    FaceWorkflow workflow=new FaceWorkflow(properties,models,availability,access,store,cipher,images,detection,embeddings,liveness,settings);
     float[] vector(){float[] values=new float[128];values[0]=1;return values;}
     @BeforeEach void setup() {
         properties.setAuthEnabled(true);properties.setVerificationThreshold(.8);
         when(access.actor(eq(auth),anyBoolean())).thenReturn(actor);
         when(access.target(eq(actor),eq(2L),anyBoolean(),anyBoolean())).thenReturn(Staff.builder().id(2L).shopId(10L).build());
         when(availability.available()).thenReturn(true);
+        var now=OffsetDateTime.now();
+        when(settings.status(auth,2L)).thenReturn(new FaceWorkflow.Status(true,true,true,true,true,true,true,true,true,true,1,now,true,now,1,null,"FACE_READY","Ready"));
         when(images.validate(upload)).thenAnswer(call->new BufferedImage(100,100,BufferedImage.TYPE_INT_RGB));
         when(detection.detectExactlyOne(any())).thenReturn(new FaceDetectionService.Detection(0,0,100,100,List.of(),new FaceDetectionService.Quality(true,List.of())));
         when(embeddings.generate(any(),any())).thenAnswer(call->new FaceEmbeddingService.Embedding(OpenCvFaceModels.VERSION,vector(),128));
@@ -114,5 +117,10 @@ class FaceWorkflowTest {
     @Test void membershipFailureStopsBeforeProviderAccess() {
         when(access.target(eq(actor),eq(2L),anyBoolean(),anyBoolean())).thenThrow(new FaceException(FACE_STAFF_UNAVAILABLE));
         rejects(()->workflow.register(auth,2,token,true,upload),FACE_STAFF_UNAVAILABLE);verifyNoInteractions(availability,store);
+    }
+    @Test void disabledShopCannotIssueChallengeEvenWhenProvidersAreMockedReady() {
+        doThrow(new FaceException(FACE_SHOP_DISABLED)).when(store).requireShopEnabled(10);
+        rejects(()->workflow.challenge(auth,2,"VERIFY",false),FACE_SHOP_DISABLED);
+        verify(store,never()).issue(any(),anyLong(),anyString(),anyString(),any(),anyInt());
     }
 }

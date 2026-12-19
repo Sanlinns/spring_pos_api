@@ -69,7 +69,7 @@ class OnnxFaceModelRuntimeTest {
         Files.copy(fixture(), properties.modelPath(FACE_DETECTION));
         try (var service = new FaceModelService(properties)) {
             service.initialize();
-            assertThat(service.readiness().detectionModel()).isEqualTo(FaceModelStatus.READY);
+            assertThat(service.readiness().detectionModel()).isEqualTo(FaceModelStatus.NOT_VALIDATED);
             assertThat(service.readiness().available()).isFalse();
             assertThat(service.infer(FACE_DETECTION, Map.of("X", new float[]{1, 1, 1, 1, 1, 1}),
                     Map.of("X", new long[]{3, 2})).get("Y")).containsExactly(1, 2, 3, 4, 5, 6);

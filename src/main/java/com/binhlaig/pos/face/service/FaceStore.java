@@ -22,6 +22,54 @@ public class FaceStore {
         @Override public String toString(){return "FaceTicket[redacted]";}
     }
 
+    public record RegistrationStats(long registeredCount,OffsetDateTime updatedAt) {}
+    public record ProfileStatus(boolean registered,OffsetDateTime registeredAt) {}
+    public record ShopSettings(boolean enabled,OffsetDateTime updatedAt,long version) {}
+
+    /** Single aggregate query: never fetch encrypted template bytes for diagnostics. */
+    public RegistrationStats registrationStats(long shop) {
+        return jdbc.queryForObject("SELECT count(*) AS registered_count,max(greatest(p.registered_at,p.updated_at)) AS updated_at FROM staff_face_profiles p JOIN staff s ON s.id=p.staff_id AND s.shop_id=p.shop_id WHERE p.shop_id=? AND p.active=true AND lower(btrim(coalesce(s.status,'')))<>'inactive' AND p.consent_at IS NOT NULL AND octet_length(p.encrypted_embedding)=540 AND length(btrim(p.encryption_key_version))>0 AND length(btrim(p.model_version))>0",
+                (rs,row)->new RegistrationStats(rs.getLong("registered_count"),rs.getObject("updated_at",OffsetDateTime.class)),shop);
+    }
+
+    public ProfileStatus profileStatus(long shop,long staff) {
+        return jdbc.query("SELECT registered_at FROM staff_face_profiles WHERE shop_id=? AND staff_id=? AND active=true",
+                (rs,row)->new ProfileStatus(true,rs.getObject("registered_at",OffsetDateTime.class)),shop,staff).stream()
+                .findFirst().orElseGet(()->new ProfileStatus(false,null));
+    }
+
+    public ShopSettings settings(long shop) {
+        return jdbc.query("SELECT face_enabled,updated_at,version FROM shop_face_settings WHERE shop_id=?",
+                (rs,row)->new ShopSettings(rs.getBoolean("face_enabled"),rs.getObject("updated_at",OffsetDateTime.class),rs.getLong("version")),shop)
+                .stream().findFirst().orElseGet(()->new ShopSettings(false,null,0));
+    }
+
+    public void requireShopEnabled(long shop) {
+        try { if(!settings(shop).enabled()) throw new FaceException(FACE_SHOP_DISABLED); }
+        catch(org.springframework.dao.DataAccessException ex) {throw new FaceException(FACE_SETTINGS_UNAVAILABLE);}
+    }
+
+    // All face mutations take this shared lock BEFORE staff locks. Disable holds the exclusive
+    // settings lock, ordering in-flight enrollment, result creation and redemption across replicas.
+    private void lockEnabledShop(long shop) {
+        if(jdbc.queryForList("SELECT shop_id FROM shop_face_settings WHERE shop_id=? AND face_enabled=true FOR SHARE",Long.class,shop).isEmpty())
+            throw new FaceException(FACE_SHOP_DISABLED);
+    }
+
+    @Transactional
+    public ShopSettings updateSettings(AccountPrincipal actor,boolean enabled,Long expectedVersion) {
+        requireActor(actor);
+        if(actor.accountType()!=AccountPrincipal.AccountType.USER) throw new FaceException(FACE_FORBIDDEN);
+        jdbc.update("INSERT INTO shop_face_settings(id,shop_id,face_enabled,updated_by) VALUES(?,?,false,?) ON CONFLICT(shop_id) DO NOTHING",
+                UUID.randomUUID(),actor.shopId(),actor.accountId());
+        long version=jdbc.queryForObject("SELECT version FROM shop_face_settings WHERE shop_id=? FOR UPDATE",Long.class,actor.shopId());
+        if(expectedVersion!=null && expectedVersion!=version) throw new FaceException(FACE_SETTINGS_CONFLICT);
+        jdbc.update("UPDATE shop_face_settings SET face_enabled=?,updated_by=?,updated_at=clock_timestamp(),version=version+1 WHERE shop_id=?",
+                enabled,actor.accountId(),actor.shopId());
+        if(!enabled) jdbc.update("DELETE FROM staff_face_challenges WHERE shop_id=?",actor.shopId());
+        return settings(actor.shopId());
+    }
+
     public Optional<Profile> profile(long shop,long staff) {
         return jdbc.query("SELECT * FROM staff_face_profiles WHERE shop_id=? AND staff_id=? AND active=true",
                 (rs,row)->new Profile(rs.getObject("id",UUID.class),rs.getBytes("encrypted_embedding"),rs.getString("encryption_key_version"),
@@ -36,6 +84,7 @@ public class FaceStore {
 
     @Transactional
     public void issue(AccountPrincipal actor,long staff,String hash,String purpose,UUID profileId,int ttlSeconds) {
+        lockEnabledShop(actor.shopId());
         lockStaff(actor.shopId(),staff,true);
         requireActor(actor);
         if("VERIFY".equals(purpose) && profile(actor.shopId(),staff).filter(p->p.id().equals(profileId)).isEmpty())
@@ -47,6 +96,7 @@ public class FaceStore {
     /** Commit consumption BEFORE inference: a failed image/PAD submission cannot replay the challenge. */
     @Transactional(propagation=Propagation.REQUIRES_NEW)
     public Ticket consume(AccountPrincipal actor,long staff,String hash,String purpose) {
+        lockEnabledShop(actor.shopId());
         requireActor(actor);
         var tickets=jdbc.query("UPDATE staff_face_challenges SET consumed_at=clock_timestamp() WHERE token_hash=? AND shop_id=? AND staff_id=? AND account_type=? AND account_id=? AND session_id=? AND purpose=? AND consumed_at IS NULL AND invalidated_at IS NULL AND expires_at>clock_timestamp() RETURNING profile_id",
                 (rs,row)->new Ticket(hash,purpose,staff,rs.getObject("profile_id",UUID.class)),hash,actor.shopId(),staff,actor.accountType().name(),actor.accountId(),actor.sessionId(),purpose);
@@ -63,6 +113,7 @@ public class FaceStore {
 
     @Transactional
     public void register(AccountPrincipal actor,Ticket ticket,FaceTemplateCipher.Sealed template,String model) {
+        lockEnabledShop(actor.shopId());
         if(!"ENROLL".equals(ticket.purpose()) || actor.accountType()!=AccountPrincipal.AccountType.USER) throw new FaceException(FACE_FORBIDDEN);
         lockStaff(actor.shopId(),ticket.staff(),true);
         requireConsumed(actor,ticket);
@@ -74,6 +125,7 @@ public class FaceStore {
 
     @Transactional
     public void grant(AccountPrincipal actor,Ticket ticket,UUID profileId,String hash) {
+        lockEnabledShop(actor.shopId());
         lockStaff(actor.shopId(),ticket.staff(),true); requireConsumed(actor,ticket);
         if(!"VERIFY".equals(ticket.purpose()) || !profileId.equals(ticket.profileId())
                 || profile(actor.shopId(),ticket.staff()).filter(p->p.id().equals(profileId)).isEmpty()) throw new FaceException(FACE_CHALLENGE_INVALID);
@@ -83,7 +135,9 @@ public class FaceStore {
     }
 
     /** Called within the session-issuance transaction; rollback cannot create two sessions. */
+    @Transactional
     public void redeem(AccountPrincipal actor,long staff,String hash) {
+        lockEnabledShop(actor.shopId());
         lockStaff(actor.shopId(),staff,true);
         requireActor(actor);
         var profile=profile(actor.shopId(),staff).orElseThrow(()->new FaceException(FACE_NOT_REGISTERED));

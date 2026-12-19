@@ -66,4 +66,38 @@ class FaceControllerTest {
         mvc.perform(delete("/api/staff/face/2").with(authentication(account("ADMIN")))).andExpect(status().isNoContent());
         verify(workflow).delete(any(),eq(2L));
     }
+
+    static FaceWorkflow.Status disabledStatus(){return new FaceWorkflow.Status(true,false,false,false,false,false,false,false,true,false,0,null,false,null,0,
+            new FaceModelService.Readiness(false,false,com.binhlaig.pos.face.model.FaceModelStatus.DISABLED,com.binhlaig.pos.face.model.FaceModelStatus.DISABLED,com.binhlaig.pos.face.model.FaceModelStatus.DISABLED),"FACE_AUTH_DISABLED","Face authentication is disabled.");}
+
+    @Test void disabledStatusAndLiteralSettingsGetReturnCompleteContractInsteadOf404() throws Exception {
+        when(workflow.status(any(),isNull())).thenReturn(disabledStatus());when(workflow.settings(any())).thenReturn(disabledStatus());
+        for(String path:List.of("/api/staff/face/status","/api/staff/face/settings"))
+            mvc.perform(get(path).with(authentication(account("ADMIN")))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.ok").value(true)).andExpect(jsonPath("$.enabled").value(false))
+                    .andExpect(jsonPath("$.backendReady").value(false)).andExpect(jsonPath("$.authenticationReady").value(false))
+                    .andExpect(jsonPath("$.enrollmentSupported").value(false)).andExpect(jsonPath("$.verificationSupported").value(false))
+                    .andExpect(jsonPath("$.settingsSupported").value(true)).andExpect(jsonPath("$.registeredCount").value(0))
+                    .andExpect(jsonPath("$.code").value("FACE_AUTH_DISABLED"))
+                    .andExpect(header().string("Cache-Control",org.hamcrest.Matchers.allOf(org.hamcrest.Matchers.containsString("private"),org.hamcrest.Matchers.containsString("no-store"))));
+        verify(workflow,never()).status(any(),anyLong());
+    }
+    @Test void settingsPutExistsAndDisablingIsNotConfusedWithStaffPath() throws Exception {
+        when(workflow.updateSettings(any(),eq(false),isNull())).thenReturn(disabledStatus());
+        mvc.perform(put("/api/staff/face/settings").with(authentication(account("ADMIN"))).contentType("application/json").content("{\"enabled\":false}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.shopEnabled").value(false));
+        mvc.perform(put("/api/staff/face/settings").with(authentication(account("ADMIN"))).contentType("application/json").content("{}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("FACE_SETTINGS_INVALID"));
+    }
+    @Test void cashierCannotModifyOrReadSettingsAndAnonymousCannotReadStatus() throws Exception {
+        mvc.perform(get("/api/staff/face/settings")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/staff/face/settings").with(authentication(account("STAFF")))).andExpect(status().isForbidden());
+        mvc.perform(put("/api/staff/face/settings").with(authentication(account("STAFF"))).contentType("application/json").content("{\"enabled\":false}"))
+                .andExpect(status().isForbidden());verifyNoInteractions(workflow);
+    }
+    @Test void blockedEnableReturnsMeaningful503InsteadOfNotFound() throws Exception {
+        when(workflow.updateSettings(any(),eq(true),isNull())).thenThrow(new FaceException(FaceErrorCode.FACE_LIVENESS_UNAVAILABLE));
+        mvc.perform(put("/api/staff/face/settings").with(authentication(account("ADMIN"))).contentType("application/json").content("{\"enabled\":true}"))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("FACE_LIVENESS_UNAVAILABLE"));
+    }
 }

@@ -20,6 +20,7 @@ public class FaceModelService implements AutoCloseable {
     private final FaceModelRuntime runtime;
     private final Map<FaceModelType, FaceModelStatus> states = new ConcurrentHashMap<>();
     private final Map<FaceModelType, FaceModelRuntime.Handle> models = new EnumMap<>(FaceModelType.class);
+    private final Set<FaceModelType> inferenceValidated=ConcurrentHashMap.newKeySet();
     private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock();
     private final Semaphore inferenceSlots;
     private final ExecutorService loader = Executors.newSingleThreadExecutor(task -> {
@@ -59,8 +60,23 @@ public class FaceModelService implements AutoCloseable {
             initialized = true;
             if (!properties.isAuthEnabled() || !properties.validLimits()) return;
             for (var type : FaceModelType.values()) load(type);
+            for (var type : FaceModelType.values()) validateInference(type);
         } finally {
             lifecycle.writeLock().unlock();
+        }
+    }
+
+    private void validateInference(FaceModelType type) {
+        if(states.get(type)!=FaceModelStatus.READY || type==FaceModelType.FACE_LIVENESS) return;
+        var metadata=models.get(type).metadata();
+        // Generic tensors remain usable by internal infrastructure tests, but never become face providers.
+        if(metadata==null || !(type==FaceModelType.FACE_DETECTION?OpenCvFaceModels.YUNET_SHA:OpenCvFaceModels.SFACE_SHA).equals(metadata.sha256())) return;
+        try {
+            new OpenCvFaceModels(this).validateInference(type);
+            inferenceValidated.add(type);
+        } catch(Exception | LinkageError ex) {
+            states.put(type,ex instanceof FaceException face && face.getCode()==FACE_MODEL_INCOMPATIBLE
+                    ?FaceModelStatus.INCOMPATIBLE:FaceModelStatus.FAILED);
         }
     }
 
@@ -96,8 +112,22 @@ public class FaceModelService implements AutoCloseable {
                             FaceModelStatus embeddingModel, FaceModelStatus livenessModel) {}
 
     public Readiness readiness() {
-        return new Readiness(properties.isAuthEnabled(), false, states.get(FaceModelType.FACE_DETECTION),
-                states.get(FaceModelType.FACE_EMBEDDING), states.get(FaceModelType.FACE_LIVENESS));
+        var detection=reportedState(FaceModelType.FACE_DETECTION);
+        var embedding=reportedState(FaceModelType.FACE_EMBEDDING);
+        var liveness=reportedState(FaceModelType.FACE_LIVENESS);
+        return new Readiness(properties.isAuthEnabled(),properties.isAuthEnabled() && detection==FaceModelStatus.READY
+                && embedding==FaceModelStatus.READY && liveness==FaceModelStatus.READY,detection,embedding,liveness);
+    }
+
+    private FaceModelStatus reportedState(FaceModelType type) {
+        var state=states.get(type);
+        return state==FaceModelStatus.READY && !biometricReady(type)?FaceModelStatus.NOT_VALIDATED:state;
+    }
+
+    public boolean inferenceReady(FaceModelType type) {return states.get(type)==FaceModelStatus.READY && inferenceValidated.contains(type);}
+
+    public boolean biometricReady(FaceModelType type) {
+        return inferenceReady(type) && metadata(type).map(FaceModelMetadata::biometricValidated).orElse(false);
     }
 
     /** Internal only; not included in Actuator details or any API response. */
@@ -152,6 +182,7 @@ public class FaceModelService implements AutoCloseable {
                 try { handle.close(); } catch (Exception | LinkageError ignored) { /* Close remaining sessions too. */ }
             }
             models.clear();
+            inferenceValidated.clear();
             states.replaceAll((type, state) -> properties.isAuthEnabled()
                     ? FaceModelStatus.NOT_CONFIGURED : FaceModelStatus.DISABLED);
         } finally {

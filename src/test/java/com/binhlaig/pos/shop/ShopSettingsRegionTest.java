@@ -32,7 +32,7 @@ class ShopSettingsRegionTest {
         var read = service.getSettings(auth);
         assertThat(read.currencyCode()).isEqualTo(expected.code());
         assertThat(read.currencySymbol()).isEqualTo(expected.symbol());
-        assertThat(read.currencyDecimalDigits()).isZero();
+        assertThat(read.currencyDecimalDigits()).isEqualTo(RegionCurrency.forRegion(region).digits());
         assertThat(read.currencyPosition()).isEqualTo(expected.position());
         assertThat(read.region()).isEqualTo(region);
         assertThat(saved.getCurrencyCode()).isEqualTo("USD"); // GET does not rewrite history/data.
@@ -40,7 +40,7 @@ class ShopSettingsRegionTest {
         assertThat(updated.currencyCode()).isEqualTo(expected.code());
         assertThat(saved.getCurrencyCode()).isEqualTo(expected.code());
         assertThat(saved.getCurrencySymbol()).isEqualTo(expected.symbol());
-        assertThat(saved.getCurrencyDecimalDigits()).isZero();
+        assertThat(saved.getCurrencyDecimalDigits()).isEqualTo(RegionCurrency.forRegion(region).digits());
         assertThat(saved.getCurrencyPosition()).isEqualTo(expected.position());
     }
 }

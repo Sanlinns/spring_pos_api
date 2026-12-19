@@ -24,17 +24,22 @@ public class FaceWorkflow {
     private final FaceEmbeddingService embeddings;
     private final FaceLivenessService liveness;
     private final java.util.concurrent.Semaphore captureSlots;
+    private final FaceSettingsService settings;
 
     public FaceWorkflow(FaceProperties properties,FaceModelService models,FaceAvailability availability,FaceAccess access,
                         FaceStore store,FaceTemplateCipher cipher,FaceImageValidator images,FaceDetectionService detection,
-                        FaceEmbeddingService embeddings,FaceLivenessService liveness) {
+                        FaceEmbeddingService embeddings,FaceLivenessService liveness,FaceSettingsService settings) {
         this.properties=properties;this.models=models;this.availability=availability;this.access=access;this.store=store;
         this.cipher=cipher;this.images=images;this.detection=detection;this.embeddings=embeddings;this.liveness=liveness;
         captureSlots=new java.util.concurrent.Semaphore(properties.validLimits()?properties.getMaxConcurrentRequests():1);
+        this.settings=settings;
     }
 
-    public record Status(boolean enabled,boolean available,boolean registered,OffsetDateTime registeredAt,
-                         FaceModelService.Readiness modelReadiness) {}
+    public record Status(boolean ok,boolean enabled,boolean serverEnabled,boolean available,boolean backendReady,
+                         boolean authenticationReady,boolean enrollmentSupported,boolean verificationSupported,
+                         boolean settingsSupported,boolean shopEnabled,long registeredCount,OffsetDateTime updatedAt,
+                         boolean registered,OffsetDateTime registeredAt,long version,FaceModelService.Readiness modelReadiness,
+                         String code,String message) {}
     public record Challenge(String challenge,String purpose,long staffId,int expiresInSeconds) {
         @Override public String toString(){return "FaceChallenge[redacted]";}
     }
@@ -43,19 +48,19 @@ public class FaceWorkflow {
     }
 
     public Status status(Authentication authentication,Long staffId) {
-        var actor=access.actor(authentication,true);
-        Optional<FaceStore.Profile> profile=Optional.empty();
-        if(staffId!=null) {access.target(actor,staffId,true,false);profile=store.profile(actor.shopId(),staffId);}
-        return new Status(properties.isAuthEnabled(),availability.available(),profile.isPresent(),
-                profile.map(FaceStore.Profile::registeredAt).orElse(null),models.readiness());
+        return settings.status(authentication,staffId);
     }
+
+    public Status settings(Authentication authentication){return settings.settings(authentication);}
+    public Status updateSettings(Authentication authentication,boolean enabled,Long version){return settings.update(authentication,enabled,version);}
+    void requireShop(com.binhlaig.pos.auth.AccountPrincipal actor){store.requireShopEnabled(actor.shopId());}
 
     public Challenge challenge(Authentication authentication,long staffId,String purpose,boolean consent) {
         if(!Set.of("ENROLL","VERIFY").contains(purpose)) throw new FaceException(FACE_CHALLENGE_INVALID);
         boolean enroll="ENROLL".equals(purpose);
         var actor=access.actor(authentication,enroll);access.target(actor,staffId,enroll,true);
         if(enroll && !consent) throw new FaceException(FACE_CONSENT_REQUIRED);
-        availability.require(!enroll); rate(actor,staffId);
+        availability.require(!enroll); requireShop(actor); rate(actor,staffId);
         UUID profileId=enroll?null:store.profile(actor.shopId(),staffId).orElseThrow(()->new FaceException(FACE_NOT_REGISTERED)).id();
         String token=FaceTokens.create();store.issue(actor,staffId,FaceTokens.hash(token),purpose,profileId,60);
         return new Challenge(token,purpose,staffId,60);
@@ -64,7 +69,7 @@ public class FaceWorkflow {
     public Status register(Authentication authentication,long staffId,String challenge,boolean consent,MultipartFile upload) {
         var actor=access.actor(authentication,true);access.target(actor,staffId,true,true);
         if(!consent) throw new FaceException(FACE_CONSENT_REQUIRED);
-        availability.require(false);rate(actor,staffId);
+        availability.require(false);requireShop(actor);rate(actor,staffId);
         var ticket=store.consume(actor,staffId,FaceTokens.hash(challenge),"ENROLL");
         if(!captureSlots.tryAcquire()) throw new FaceException(FACE_SERVICE_BUSY);
         try {
@@ -85,7 +90,7 @@ public class FaceWorkflow {
 
     public Result verify(Authentication authentication,long staffId,String challenge,MultipartFile upload) {
         var actor=access.actor(authentication,false);access.target(actor,staffId,false,true);
-        availability.require(true);rate(actor,staffId);
+        availability.require(true);requireShop(actor);rate(actor,staffId);
         var ticket=store.consume(actor,staffId,FaceTokens.hash(challenge),"VERIFY");
         if(!captureSlots.tryAcquire()) throw new FaceException(FACE_SERVICE_BUSY);
         try {

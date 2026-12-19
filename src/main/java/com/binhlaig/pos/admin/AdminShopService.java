@@ -141,7 +141,7 @@ public class AdminShopService {
             throw new ResponseStatusException(CONFLICT, "Email already exists.");
         }
 
-        LocalDate today = LocalDate.now(java.time.ZoneId.of(com.binhlaig.pos.common.ShopTime.DEFAULT_TIMEZONE));
+        LocalDate today = LocalDate.now(java.time.ZoneId.of(region.getTimezone()));
         OffsetDateTime now = OffsetDateTime.now(java.time.ZoneOffset.UTC);
 
         Shop shop = Shop.builder()

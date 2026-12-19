@@ -13,7 +13,7 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class ShopTime {
     public static final String DEFAULT_TIMEZONE = "Asia/Yangon";
-    private static final Set<String> SUPPORTED = Set.of(DEFAULT_TIMEZONE, "Asia/Tokyo");
+    private static final Set<String> SUPPORTED = Set.of(DEFAULT_TIMEZONE, "Asia/Tokyo", "Asia/Bangkok");
     private final ShopRepository shops;
 
     public static String validate(String timezone) {

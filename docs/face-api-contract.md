@@ -2,6 +2,11 @@
 
 ## Current release status
 
+The 2026-12-20 settings/status update adds persistent shop opt-in (Flyway V79), real
+registration statistics and full diagnostic DTOs. See [production setup and NOT_FOUND evidence](face-production-setup.md)
+and [model installation](face-model-installation.md). Previous validation totals and the file
+inventory at the end of this document describe the earlier backend increment.
+
 Java 21, Spring Boot 3.5.10, PostgreSQL/Flyway and ONNX Runtime Java CPU 1.22.0.
 Phase 1 was present and has been extended. **No production face enrollment, verification
 or face session issuance is enabled in this release.** The two commercially permitted
@@ -40,7 +45,9 @@ Existing session/account/shop validation is repeated before challenge finalizati
 
 | Method and path | Authorization | Request | Response |
 | --- | --- | --- | --- |
-| GET `/api/staff/face/status` | Owner/admin | None | Module `Status`; registered=false because no staff selected |
+| GET `/api/staff/face/status` | Owner/admin | None | Dynamic module `Status`; legacy registered=false because no staff selected |
+| GET `/api/staff/face/settings` | Owner/admin | None | Same diagnostic fields; enabled reflects persisted shop setting |
+| PUT `/api/staff/face/settings` | Owner/admin | JSON enabled; optional version | Persisted authoritative settings and diagnostics |
 | GET `/api/staff/face/{staffId}` | Owner/admin, same shop | Staff PK in path | Staff `Status` |
 | POST `/api/staff/face/challenge` | Owner for ENROLL; owner or same staff for VERIFY | JSON `ChallengeRequest` | `Challenge`, 200 |
 | POST `/api/staff/face/register` | Owner/admin, same shop | Multipart fields below | Staff `Status`, 200 |
@@ -57,26 +64,89 @@ No response includes embeddings, ciphertext, key material, similarity scores or 
 
 ```json
 {
+  "ok": true,
   "enabled": false,
+  "serverEnabled": false,
   "available": false,
+  "backendReady": false,
+  "authenticationReady": false,
+  "enrollmentSupported": false,
+  "verificationSupported": false,
+  "settingsSupported": true,
+  "shopEnabled": false,
+  "registeredCount": 0,
+  "updatedAt": null,
   "registered": false,
   "registeredAt": null,
+  "version": 0,
   "modelReadiness": {
     "enabled": false,
     "available": false,
     "detectionModel": "DISABLED",
     "embeddingModel": "DISABLED",
     "livenessModel": "DISABLED"
-  }
+  },
+  "code": "FACE_AUTH_DISABLED",
+  "message": "Face authentication is disabled."
 }
 ```
 
 `registeredAt` is an ISO-8601 timestamp with offset when a profile exists. `registered` is
 independent of enablement: owners can inspect/delete an enrolled profile with face auth disabled.
 Module-level `/status` does not query all employees and does not imply that no employee is enrolled.
-The nested readiness is generic loader state; its `available` stays false without biometric
-approval. Top-level availability additionally requires valid keys, approved PAD and calibration.
+The nested readiness is approval-aware model state; its `available` requires all three approved
+models. A successfully loaded graph without biometric approval is `NOT_VALIDATED`, even when
+its synthetic inference probe succeeds. Top-level availability additionally requires valid keys,
+approved PAD, calibrated policy and the authenticated shop's persistent opt-in.
 Public Actuator health keeps details hidden and the optional face indicator never marks POS DOWN.
+
+### Status field semantics and shop settings
+
+- `ok=true`: authenticated diagnostics and database reads succeeded; this indicates connectivity,
+  not biometric authentication success. A failed statistics/settings query returns HTTP 503
+  `FACE_SETTINGS_UNAVAILABLE`; it never fabricates a zero count or a successful status body.
+- `/status.enabled` and `serverEnabled`: actual backend `FACE_AUTH_ENABLED` flag. The Next.js
+  process's same-named flag is separate and cannot be inferred from the backend response.
+- `/settings.enabled` and `shopEnabled`: stored shop preference (false when no row exists).
+- `backendReady`: all backend authentication prerequisites pass, independently of shop opt-in.
+- `authenticationReady`, `verificationSupported`, `available`: backendReady AND shopEnabled.
+- `enrollmentSupported`: enrollment prerequisites (including PAD, keys and biometric approval)
+  AND shopEnabled; enrollment alone does not require a matching threshold.
+- `settingsSupported=true`: these authenticated settings endpoints exist and their reads succeeded,
+  even when biometric authentication is disabled or files are missing.
+- `registeredCount`: active, consented, structurally valid 128-float encrypted profiles joined to
+  active staff of the current authenticated shop. Excludes deleted/inactive/moved staff and
+  inactive/malformed profiles. No ciphertext is loaded or decrypted to count registrations.
+  This is a registration count, not a claim of current model compatibility or successful decryption.
+- `updatedAt`: latest applicable persisted profile registration/update timestamp or shop face
+  setting update timestamp; null if neither exists. It is not the current request/check time.
+- `registered`/`registeredAt`: retained per-staff legacy fields on numeric staff status; module
+  status/settings preserve false/null because no individual staff was selected.
+- `version`: settings revision; 0 for an absent row. Stored updates increase it by one.
+
+Literal `/status` and `/settings` mappings are independent of `/{staffId:[0-9]+}`.
+They require an existing tenant-bound owner/admin session, regardless of the feature flag.
+
+```http
+PUT /api/staff/face/settings
+Authorization: Bearer <owner-access-token>
+Content-Type: application/json
+
+{"enabled":false}
+```
+
+`enabled` is a required JSON boolean. Optional `version` enables compare-and-set updates:
+`{"enabled":false,"version":3}`. A stale version returns HTTP 409 `FACE_SETTINGS_CONFLICT`;
+reload settings before retrying. Without version, updates serialize and the last committed
+writer wins. No shop ID is accepted as authority.
+
+Disabling remains allowed with missing models/PAD/keys or global FACE_AUTH_ENABLED=false.
+It transactionally invalidates all shop challenges/results, including in-flight enrollment,
+and preserves profiles. All face issue/consume/finalize/redeem operations enforce shop opt-in.
+Shared settings-row locks order these mutations against disabling across application replicas.
+Deletion and key rotation remain possible while disabled. Enabling first requires every backend
+authentication prerequisite; blocked enable returns its exact 503 face code without persisting true.
+It cannot currently succeed because no validated PAD provider is approved.
 
 ### Challenges
 
@@ -244,6 +314,11 @@ Flyway `V78__staff_face_infrastructure.sql` creates:
   No embedding, ciphertext, similarity, image, IP, challenge or authentication token.
 - `staff_face_rate_limits`: shared per-minute counters across replicas for shop/staff/session.
 
+V79 adds `shop_face_settings` with one row per shop, a false default, owner/shop foreign keys,
+timestamps, updater and revision. It adds an index for active-profile statistics and never rewrites
+V78 or existing registration data. Existing generic `shop_settings` has financial/locale fields;
+this dedicated table isolates biometric opt-in from unrelated settings updates.
+
 AES-256-GCM uses JCA's established implementation, 96-bit random nonces and 128-bit tags.
 Authenticated associated data binds format, shop, staff, model and key version. A ciphertext
 copied to another tenant/staff/model fails authentication. A separate configured key ring is
@@ -317,14 +392,19 @@ The existing API error envelope is preserved: `timestamp`, `status`, `code`, `er
 
 | Status | Codes |
 | --- | --- |
-| 400 | FACE_CONSENT_REQUIRED, FACE_IMAGE_EMPTY, FACE_IMAGE_INVALID, FACE_IMAGE_UNSUPPORTED, FACE_NOT_DETECTED, FACE_MULTIPLE_DETECTED, FACE_QUALITY_LOW |
+| 400 | FACE_SETTINGS_INVALID, FACE_CONSENT_REQUIRED, FACE_IMAGE_EMPTY, FACE_IMAGE_INVALID, FACE_IMAGE_UNSUPPORTED, FACE_NOT_DETECTED, FACE_MULTIPLE_DETECTED, FACE_QUALITY_LOW |
 | 401 | Existing authentication/session validation errors |
 | 403 | FACE_FORBIDDEN, FACE_LIVENESS_FAILED, FACE_VERIFICATION_FAILED |
 | 404 | FACE_STAFF_UNAVAILABLE, FACE_NOT_REGISTERED |
-| 409 | FACE_CHALLENGE_INVALID, FACE_MODEL_VERSION_MISMATCH |
+| 409 | FACE_SETTINGS_CONFLICT, FACE_CHALLENGE_INVALID, FACE_MODEL_VERSION_MISMATCH |
 | 413 | FACE_IMAGE_TOO_LARGE |
 | 429 | FACE_RATE_LIMITED, FACE_SERVICE_BUSY |
-| 503 | FACE_AUTH_DISABLED, FACE_MODEL_MISSING, FACE_MODEL_INVALID, FACE_MODEL_INCOMPATIBLE, FACE_MODEL_LOAD_FAILED, FACE_SERVICE_UNAVAILABLE, FACE_LIVENESS_UNAVAILABLE, FACE_THRESHOLD_UNAVAILABLE, FACE_ENCRYPTION_UNAVAILABLE, FACE_TEMPLATE_INVALID |
+| 503 | FACE_AUTH_DISABLED, FACE_SHOP_DISABLED, FACE_SETTINGS_UNAVAILABLE, FACE_MODEL_NOT_VALIDATED, FACE_MODEL_MISSING, FACE_MODEL_INVALID, FACE_MODEL_INCOMPATIBLE, FACE_MODEL_LOAD_FAILED, FACE_SERVICE_UNAVAILABLE, FACE_LIVENESS_UNAVAILABLE, FACE_THRESHOLD_UNAVAILABLE, FACE_ENCRYPTION_UNAVAILABLE, FACE_TEMPLATE_INVALID |
+
+Read-only status/settings GETs return HTTP 200 with the disabled/unavailable face code inside
+the diagnostic body when storage is available. Expected disabled states are never generic NOT_FOUND
+or HTTP 500. Unsupported methods retain HTTP 405. Errors keep the existing timestamp/status/code/
+error/message/path envelope and `private, no-store` headers.
 
 Malformed multipart/JSON/required fields are safely rejected. Existing session device limits,
 origin rules, subscription failures and account authorization retain their existing statuses.

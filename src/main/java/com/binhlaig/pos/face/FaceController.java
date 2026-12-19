@@ -22,6 +22,7 @@ public class FaceController {
         this.workflow=workflow;this.sessions=sessions;this.cookies=cookies;this.metadata=metadata;
     }
     public record ChallengeRequest(@Positive long staffId,@NotNull String purpose,boolean consent) {}
+    public record SettingsRequest(@NotNull Boolean enabled,@PositiveOrZero Long version) {}
     public record RedeemRequest(@Positive long staffId,@NotBlank @Size(max=43) String verificationResult) {
         @Override public String toString(){return "FaceRedeemRequest[redacted]";}
     }
@@ -29,7 +30,15 @@ public class FaceController {
     @GetMapping("/status")
     @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
     public FaceWorkflow.Status status(Authentication authentication){return workflow.status(authentication,null);}
-    @GetMapping("/{staffId}")
+    @GetMapping("/settings")
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
+    public FaceWorkflow.Status settings(Authentication authentication){return workflow.settings(authentication);}
+    @PutMapping("/settings")
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
+    public FaceWorkflow.Status updateSettings(Authentication authentication,@Valid @RequestBody SettingsRequest request) {
+        return workflow.updateSettings(authentication,request.enabled(),request.version());
+    }
+    @GetMapping("/{staffId:[0-9]+}")
     @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
     public FaceWorkflow.Status staffStatus(Authentication authentication,@PathVariable long staffId){return workflow.status(authentication,staffId);}
     @PostMapping("/challenge")
@@ -54,11 +63,11 @@ public class FaceController {
         cookies.write(response,result.refreshToken(),result.sessionExpiresAt());
         return result.response();
     }
-    @DeleteMapping("/{staffId}")
+    @DeleteMapping("/{staffId:[0-9]+}")
     @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(Authentication authentication,@PathVariable long staffId){workflow.delete(authentication,staffId);}
-    @PostMapping("/{staffId}/rotate-key")
+    @PostMapping("/{staffId:[0-9]+}/rotate-key")
     @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void rotate(Authentication authentication,@PathVariable long staffId){workflow.rotate(authentication,staffId);}

@@ -18,6 +18,14 @@ class OpenCvFaceModelsTest {
         try(var models=new FaceModelService(properties)) {
             models.initialize();var adapter=new OpenCvFaceModels(models);
             assertThat(adapter.ready()).isTrue();
+            assertThat(models.inferenceReady(FaceModelType.FACE_DETECTION)).isTrue();
+            assertThat(models.inferenceReady(FaceModelType.FACE_EMBEDDING)).isTrue();
+            assertThat(models.readiness().detectionModel()).isEqualTo(FaceModelStatus.NOT_VALIDATED);
+            assertThat(models.readiness().embeddingModel()).isEqualTo(FaceModelStatus.NOT_VALIDATED);
+            var pad=new com.binhlaig.pos.face.config.FaceConfiguration().faceLivenessService(properties);
+            var availability=new FaceAvailability(properties,models,pad,new FaceTemplateCipher(properties,""));
+            assertThatThrownBy(()->availability.require(true)).isInstanceOfSatisfying(FaceException.class,
+                    ex->assertThat(ex.getCode()).isEqualTo(FaceErrorCode.FACE_LIVENESS_UNAVAILABLE));
             var image=new BufferedImage(640,640,BufferedImage.TYPE_INT_RGB);
             try {
                 assertThatThrownBy(()->adapter.detectExactlyOne(image)).isInstanceOfSatisfying(FaceException.class,
