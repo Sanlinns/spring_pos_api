@@ -40,4 +40,23 @@ class FaceAvailabilityTest {
         properties.setVerificationThreshold(.8);properties.setCalibrationId("synthetic-test-policy");properties.setCalibrationModelVersion(OpenCvFaceModels.VERSION);
         assertThatThrownBy(()->availability.require(true)).isInstanceOfSatisfying(FaceException.class,ex->assertThat(ex.getCode()).isEqualTo(FACE_MODEL_NOT_VALIDATED));
     }
+
+    @Test void diagnosticsCollectAllIndependentBlockersWithoutLoadingOrInference() {
+        properties.setAuthEnabled(true);
+        when(cipher.diagnostics()).thenReturn(new FaceTemplateCipher.Diagnostics(false,false,false));
+        doThrow(new FaceException(FACE_MODEL_MISSING)).when(models).requireModel(any());
+        var diagnostic=availability.details();
+        assertThat(diagnostic.blockers()).contains(FACE_MODEL_MISSING.name(),FACE_MODEL_NOT_VALIDATED.name(),
+                FACE_LIVENESS_UNAVAILABLE.name(),FACE_ENCRYPTION_UNAVAILABLE.name(),FACE_THRESHOLD_UNAVAILABLE.name());
+        assertThat(diagnostic.enrollmentReady()).isFalse();assertThat(diagnostic.authenticationReady()).isFalse();
+        verify(models,never()).initialize();
+    }
+
+    @Test void approvedEnrollmentDoesNotNeedComparisonCalibration() {
+        technicallyReady();when(liveness.available()).thenReturn(true);when(cipher.available()).thenReturn(true);
+        when(models.biometricReady(any())).thenReturn(true);
+        assertThatCode(()->availability.require(false)).doesNotThrowAnyException();
+        assertThatThrownBy(()->availability.require(true)).isInstanceOfSatisfying(FaceException.class,
+                ex->assertThat(ex.getCode()).isEqualTo(FACE_THRESHOLD_UNAVAILABLE));
+    }
 }

@@ -20,7 +20,9 @@ WORKDIR /app
 
 COPY --from=build /app/target/*.jar app.jar
 
-RUN mkdir -p /app/uploads
+ENV FACE_MODEL_DIRECTORY=/app/models/face
+
+RUN mkdir -p /app/uploads /app/models/face
 
 EXPOSE 8080
 

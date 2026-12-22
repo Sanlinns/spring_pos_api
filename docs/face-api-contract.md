@@ -145,7 +145,7 @@ It transactionally invalidates all shop challenges/results, including in-flight 
 and preserves profiles. All face issue/consume/finalize/redeem operations enforce shop opt-in.
 Shared settings-row locks order these mutations against disabling across application replicas.
 Deletion and key rotation remain possible while disabled. Enabling first requires every backend
-authentication prerequisite; blocked enable returns its exact 503 face code without persisting true.
+enrollment prerequisite; blocked enable returns its exact 503 face code without persisting true.
 It cannot currently succeed because no validated PAD provider is approved.
 
 ### Challenges
@@ -439,12 +439,12 @@ a generated `face_<uuid>` schema; never provide production credentials. Other re
 tests still require their own existing test-database settings. Opt-in model tests are skipped
 unless `FACE_REAL_MODELS_TEST=true`; model files are intentionally not committed or downloaded by tests.
 
-Remaining blockers before enabling real staff enrollment:
+Remaining blockers before production face rollout (verification calibration is not an enrollment gate):
 
 1. Obtain an explicit commercial PAD weight grant, trusted ONNX artifact/export and checksums;
    approve and implement its challenge-bound live evidence protocol. A JPEG plus a blinking/head
-   movement check is insufficient. The multipart contract will need extension if that approved
-   protocol requires a frame sequence or other evidence; do not silently accept single-photo PAD.
+   movement check is insufficient. Multipart now accepts `padEvidence` for a protected receipt;
+   a provider requiring a frame sequence needs a further explicit contract extension.
 2. Validate Java alignment/interpolation and model outputs against reference implementations,
    real consented capture data, demographic/lighting/pose coverage and target tablets. Geometric
    quality checks and detector proposal thresholds are engineering defaults, not calibrated assurance.
@@ -530,3 +530,46 @@ ONNX CPU artifact. JCA supplies authenticated encryption and existing Spring/Jac
 libraries supply the other infrastructure. Private `.env`, existing login methods, security
 filters/configuration, Staff/Shop entities and existing business migrations were not changed.
 No frontend changes, production database changes, model commits, secret commits or deployment occurred.
+# Current readiness and protected capture additions
+
+Administrator `GET /api/staff/face/status`, `/settings` and `/{staffId}` responses retain existing
+fields and add `diagnostics`:
+
+```text
+diagnostics.shopEnabled
+diagnostics.enrollmentReady
+diagnostics.authenticationReady
+diagnostics.blockers[]
+diagnostics.backend.serverEnabled
+diagnostics.backend.limitsValid
+diagnostics.backend.detection.{loaded,inferenceReady,biometricValidated,stage}
+diagnostics.backend.embedding.{loaded,inferenceReady,biometricValidated,stage}
+diagnostics.backend.liveness.{loaded,inferenceReady,biometricValidated,stage}
+diagnostics.backend.livenessProviderAvailable
+diagnostics.backend.encryptionConfigured
+diagnostics.backend.activeKeyAvailable
+diagnostics.backend.encryptionReady
+diagnostics.backend.thresholdReady
+diagnostics.backend.enrollmentReady
+diagnostics.backend.authenticationReady
+diagnostics.backend.blockers[]
+```
+
+`GET /api/staff/face/diagnostics` returns this `diagnostics` object directly. Both route and
+service enforce authenticated shop administrator access. Responses use `private, no-store`.
+No key bytes, model paths, embeddings, evidence receipts or bearer tokens appear in diagnostics.
+Readiness derives from actual cached model state and configured providers. Blockers aggregate
+independent prerequisites; absent files may also cause dependent schema/inference/approval
+blockers. Empty backend blockers do not override a disabled shop.
+
+Shop settings enable checks enrollment prerequisites; it does not require a pre-existing
+profile or verification calibration. Authentication and result redemption still require
+verification calibration. `registeredCount=0` does not block first enrollment.
+
+Enrollment and verification multipart requests additionally accept optional `padEvidence`,
+an opaque protected capture receipt (provider maximum 16 KiB). A supported provider must reject
+missing evidence and bind it to shop, staff, current session, purpose, challenge and submitted
+frame. The context-aware PAD method fails closed by default, including for legacy image-only
+providers. A client `live=true`, arbitrary receipt or challenge plus static photo is insufficient.
+See [provider protocol and approval](face-validation-checklist.md). No supported provider or new
+production capture semantics are claimed by accepting the field.

@@ -1,5 +1,11 @@
 # Face model installation and readiness
 
+Current approval and reproducible reference/calibration tooling:
+[face-validation-checklist.md](face-validation-checklist.md). Installation verifies artifact
+integrity only. `FaceModelApproval` defaults to rejecting; actual biometric approval is external
+reviewed evidence, never a loading result. Windows existing-file checks now verify size as well
+as SHA-256, matching Ubuntu. Neither installer accepts an arbitrary unapproved PAD artifact.
+
 The existing official Microsoft CPU dependency is `com.microsoft.onnxruntime:onnxruntime:1.22.0`.
 No dependency upgrade, GPU, Python runtime or external AI service is required. The Java adapters
 support only these exact FP32 artifacts. Do not substitute the newer dynamic YuNet or quantized
@@ -30,7 +36,7 @@ https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd12
 SHA256 0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79
 ```
 
-The existing installers remain applicable and unchanged. They validate both byte size and
+The existing installers remain applicable. They validate both byte size and
 trusted SHA-256, reject existing mismatches, avoid replacing matching models, preserve notices,
 and install through temporary files. They are operator-invoked; application startup and tests
 never download models. Local weights stay excluded from Git, Docker contexts and the app jar.

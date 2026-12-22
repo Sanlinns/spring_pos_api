@@ -8,6 +8,17 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 
 class FaceTemplateCipherTest {
+    @Test void safeDiagnosticsDistinguishMissingMalformedAndUsableKeys() {
+        var properties=new FaceProperties();var cipher=new FaceTemplateCipher(properties,"");
+        assertThat(cipher.diagnostics()).isEqualTo(new FaceTemplateCipher.Diagnostics(false,false,false));
+        properties.setTemplateActiveKeyVersion("v1");properties.setTemplateKeysJson("{\"v1\":\"invalid\"}");
+        assertThat(cipher.diagnostics()).isEqualTo(new FaceTemplateCipher.Diagnostics(true,false,false));
+        String secret=key();properties.setTemplateKeysJson("{\"v1\":\""+secret+"\"}");
+        assertThat(cipher.diagnostics()).isEqualTo(new FaceTemplateCipher.Diagnostics(true,true,true));
+        assertThat(cipher.diagnostics().toString()).doesNotContain(secret);
+        properties.setTemplateActiveKeyVersion("missing");
+        assertThat(cipher.diagnostics().activeKeyAvailable()).isFalse();
+    }
     String key(){byte[] bytes=new byte[32];new SecureRandom().nextBytes(bytes);return Base64.getEncoder().encodeToString(bytes);}
     float[] vector(){float[] vector=new float[128];vector[0]=1;return vector;}
     @Test void authenticatedEncryptionRoundTripAndKeyRotation() {

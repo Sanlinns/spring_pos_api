@@ -2,6 +2,10 @@
 services:
   api:
     environment:
+      FACE_AUTH_ENABLED: ${FACE_AUTH_ENABLED:-false}
+      FACE_DETECTION_MODEL: face-detection.onnx
+      FACE_EMBEDDING_MODEL: face-embedding.onnx
+      FACE_LIVENESS_MODEL: face-liveness.onnx
       FACE_MODEL_DIRECTORY: /app/models/face
     volumes:
       - type: bind

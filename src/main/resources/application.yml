@@ -113,6 +113,9 @@ face:
   max-image-height: ${FACE_MAX_IMAGE_HEIGHT:1920}
   inference-threads: ${FACE_INFERENCE_THREADS:2}
   max-concurrent-requests: ${FACE_MAX_CONCURRENT_REQUESTS:2}
+  liveness-threshold: ${FACE_LIVENESS_THRESHOLD:}
+  liveness-calibration-id: ${FACE_LIVENESS_CALIBRATION_ID:}
+  liveness-calibration-model-version: ${FACE_LIVENESS_CALIBRATION_MODEL_VERSION:}
   verification-threshold: ${FACE_VERIFICATION_THRESHOLD:}
   calibration-id: ${FACE_CALIBRATION_ID:}
   calibration-model-version: ${FACE_CALIBRATION_MODEL_VERSION:}

@@ -1,5 +1,21 @@
 # Face status/settings production setup and diagnosis
 
+## Current implementation update
+
+The authoritative validation process is [face-validation-checklist.md](face-validation-checklist.md).
+Status now includes `diagnostics` with independent loaded/inference/approval flags, encryption
+configuration flags and all blockers. `/api/staff/face/diagnostics` exposes the same details to
+authorized shop administrators. Existing status fields remain compatible.
+
+Shop enable uses enrollment prerequisites (`require(false)`), allowing the first authorized
+enrollment before verification calibration exists. Verification and redemption still require
+calibration. No existing registration is required for enrollment or shop enable.
+
+The default biometric approval and PAD providers reject. An independently reviewed
+`FaceModelApproval` and supported protected-capture `FaceLivenessService` must be integrated
+before activation. No production keys, fabricated approval IDs or calibration values were added.
+The new optional multipart `padEvidence` field carries a provider receipt, never a client decision.
+
 ## Confirmed evidence and remaining uncertainty
 
 Inspection started from backend commit `04da439` and the existing face module. Confirmed before
@@ -127,6 +143,9 @@ These are instructions only; no keys are generated, committed or printed by this
 For a temporary local PowerShell process, generate directly into its environment without output:
 
 ```powershell
+if ($env:FACE_TEMPLATE_KEYS_JSON -or $env:FACE_TEMPLATE_ACTIVE_KEY_VERSION) {
+  throw 'Existing face key configuration detected. Preserve it; use the reviewed rotation procedure.'
+}
 $faceKeyBytes = New-Object byte[] 32
 $faceRng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 try {
@@ -143,14 +162,52 @@ try {
 For Ubuntu, generate once in a private directory outside the checkout/build context:
 
 ```sh
+# Use a fresh shell with tracing disabled. Do not replace an existing production key ring.
+set +x
+[ -z "${FACE_TEMPLATE_KEYS_JSON:-}" ] && [ -z "${FACE_TEMPLATE_ACTIVE_KEY_VERSION:-}" ] || { echo 'Existing face keys: preserve them.' >&2; exit 1; }
 umask 077
 # Run in the operator's protected secrets directory. Noclobber preserves an existing key.
-(set -C; openssl rand -base64 32 > face-v1.base64)
+(set -C; openssl rand -base64 32 > face-v1.base64) || exit 1
 face_key_value="$(cat face-v1.base64)"
 export FACE_TEMPLATE_KEYS_JSON="{\"v1\":\"$face_key_value\"}"
 export FACE_TEMPLATE_ACTIVE_KEY_VERSION=v1
 unset face_key_value
 ```
+
+These commands are for **first provisioning only** after checking the deployment secret store
+for existing keys, even when the current shell has no face variables. The exact JSON format is
+`{"v1":"<standard Base64 encoding of exactly 32 random bytes>"}`; the angle-bracket value is a
+format description, not a valid key. Versions match `[A-Za-z0-9_-]{1,64}`, maximum 16 entries.
+For rotation generate a new independent 32-byte key under an unused version, merge it into the
+existing secret map without removing entries, then change `FACE_TEMPLATE_ACTIVE_KEY_VERSION`.
+Use the existing per-staff rotate-key API and retain old keys until every dependent template and
+backup has been addressed. Never run first-provisioning snippets as a rotation procedure.
+Dedicated face keys must not reuse JWT, session or other application secrets. Avoid shell
+transcripts/debug tracing and persist through the established secret manager without printing.
+
+## Validation commands for Windows and Ubuntu
+
+Windows, from the repository (Java 21):
+
+```powershell
+.\scripts\install-face-models.ps1
+$env:FACE_REAL_MODELS_TEST='true'
+.\mvnw.cmd verify
+Remove-Item Env:FACE_REAL_MODELS_TEST
+```
+
+Ubuntu Server, from the repository (Java 21 and curl/coreutils):
+
+```sh
+sh scripts/install-face-models.sh
+FACE_REAL_MODELS_TEST=true ./mvnw verify
+```
+
+Then execute authorized reference/camera evaluation, obtain reviewed model/PAD approvals and
+verification calibration, provision/preserve encryption secrets, and inspect administrator status.
+Keep server/shop opt-ins disabled until those dependencies are satisfied. These are validation
+commands; deployment remains an explicit release operation. See the checklist for protected
+capture and the external fixtures that are still required on both target operating systems.
 
 Persist the same key ring in protected deployment secrets before storing templates; process-only
 environment disappears on restart. Do not regenerate keys for every application start, replace an

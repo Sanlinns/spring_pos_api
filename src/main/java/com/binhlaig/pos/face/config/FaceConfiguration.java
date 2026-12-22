@@ -16,7 +16,10 @@ import static com.binhlaig.pos.face.model.FaceModelType.*;
 @EnableConfigurationProperties(FaceProperties.class)
 public class FaceConfiguration {
     @Bean(destroyMethod = "")
-    public FaceModelService faceModelService(FaceProperties properties) { return new FaceModelService(properties); }
+    public FaceModelService faceModelService(FaceProperties properties,
+            org.springframework.beans.factory.ObjectProvider<FaceModelApproval> approvals) {
+        return new FaceModelService(properties, approvals.getIfAvailable(()->(type,metadata,version)->false));
+    }
 
     @Bean
     public FaceImageValidator faceImageValidator(FaceProperties properties) { return new FaceImageValidator(properties); }
@@ -30,11 +33,15 @@ public class FaceConfiguration {
     }
 
     @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean(FaceLivenessService.class)
+    public FaceLivenessService faceLivenessService(FaceProperties properties, FaceModelService models,
+            org.springframework.beans.factory.ObjectProvider<FaceCaptureEvidenceVerifier> captures) {
+        return new OnnxFaceLivenessService(properties,models,captures.getIfAvailable());
+    }
+
+    /** Compatibility helper for internal callers without a configured capture provider. */
     public FaceLivenessService faceLivenessService(FaceProperties properties) {
-        return (image, challenge) -> {
-            if (!properties.isAuthEnabled()) throw new FaceException(FACE_AUTH_DISABLED);
-            throw new FaceException(FACE_LIVENESS_UNAVAILABLE);
-        };
+        return new OnnxFaceLivenessService(properties,new FaceModelService(properties),null);
     }
 
     @Bean

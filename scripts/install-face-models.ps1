@@ -11,7 +11,8 @@ foreach ($model in $models) {
     $target = Join-Path $destination $model.Local
     $source = "https://media.githubusercontent.com/media/opencv/opencv_zoo/$commit/models/$($model.Folder)/$($model.File)"
     if (Test-Path -LiteralPath $target) {
-        if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -ne $model.Hash) {
+        if ((Get-Item -LiteralPath $target).Length -ne $model.Size -or
+            (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -ne $model.Hash) {
             throw "Existing model checksum mismatch: $($model.Local). Move it aside explicitly before installing."
         }
     } else {

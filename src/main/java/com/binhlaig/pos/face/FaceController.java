@@ -30,6 +30,10 @@ public class FaceController {
     @GetMapping("/status")
     @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
     public FaceWorkflow.Status status(Authentication authentication){return workflow.status(authentication,null);}
+
+    @GetMapping("/diagnostics")
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
+    public FaceWorkflow.DiagnosticStatus diagnostics(Authentication authentication){return workflow.diagnostics(authentication);}
     @GetMapping("/settings")
     @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
     public FaceWorkflow.Status settings(Authentication authentication){return workflow.settings(authentication);}
@@ -48,12 +52,14 @@ public class FaceController {
     @PostMapping(value="/register",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
     public FaceWorkflow.Status register(Authentication authentication,@RequestParam long staffId,@RequestParam String challenge,
-                                        @RequestParam boolean consent,@RequestPart("image") MultipartFile image) {
-        return workflow.register(authentication,staffId,challenge,consent,image);
+                                        @RequestParam boolean consent,@RequestPart("image") MultipartFile image,
+                                        @RequestParam(required=false) @Size(max=16384) String padEvidence) {
+        return workflow.register(authentication,staffId,challenge,consent,image,padEvidence);
     }
     @PostMapping(value="/verify",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     public FaceWorkflow.Result verify(Authentication authentication,@RequestParam long staffId,@RequestParam String challenge,
-                                      @RequestPart("image") MultipartFile image) {return workflow.verify(authentication,staffId,challenge,image);}
+                                      @RequestPart("image") MultipartFile image,
+                                      @RequestParam(required=false) @Size(max=16384) String padEvidence) {return workflow.verify(authentication,staffId,challenge,image,padEvidence);}
     @PostMapping("/redeem")
     public AuthResponse redeem(Authentication authentication,@Valid @RequestBody RedeemRequest body,
                                @RequestHeader("X-Device-ID") String deviceId,@RequestHeader("X-Device-Name") String deviceName,

@@ -43,7 +43,7 @@ class FaceWorkflowTest {
         when(access.target(eq(actor),eq(2L),anyBoolean(),anyBoolean())).thenReturn(Staff.builder().id(2L).shopId(10L).build());
         when(availability.available()).thenReturn(true);
         var now=OffsetDateTime.now();
-        when(settings.status(auth,2L)).thenReturn(new FaceWorkflow.Status(true,true,true,true,true,true,true,true,true,true,1,now,true,now,1,null,"FACE_READY","Ready"));
+        when(settings.status(auth,2L)).thenReturn(new FaceWorkflow.Status(true,true,true,true,true,true,true,true,true,true,1,now,true,now,1,null,"FACE_READY","Ready",null));
         when(images.validate(upload)).thenAnswer(call->new BufferedImage(100,100,BufferedImage.TYPE_INT_RGB));
         when(detection.detectExactlyOne(any())).thenReturn(new FaceDetectionService.Detection(0,0,100,100,List.of(),new FaceDetectionService.Quality(true,List.of())));
         when(embeddings.generate(any(),any())).thenAnswer(call->new FaceEmbeddingService.Embedding(OpenCvFaceModels.VERSION,vector(),128));
@@ -59,7 +59,7 @@ class FaceWorkflowTest {
     @Test void mockedRegistrationSuccessEncryptsAndPersistsAndReturnsNoEmbedding() {
         var status=workflow.register(auth,2,token,true,upload);
         assertThat(status.registered()).isTrue();
-        verify(liveness).requireLivePresentation(any(),eq(token));
+        verify(liveness).requireLivePresentation(any(),argThat(context->context.challenge().equals(token) && context.shopId()==10 && context.staffId()==2),isNull());
         verify(cipher).encrypt(eq(10L),eq(2L),eq(OpenCvFaceModels.VERSION),any());
         verify(store).register(eq(actor),any(),any(),eq(OpenCvFaceModels.VERSION));
         assertThat(status.toString()).doesNotContain("encrypted", "embedding=");
@@ -68,6 +68,21 @@ class FaceWorkflowTest {
         rejects(()->workflow.register(auth,2,token,false,upload),FACE_CONSENT_REQUIRED);
         verifyNoInteractions(store,images,embeddings);
     }
+
+    @Test void firstAuthorizedEnrollmentDoesNotQueryAnExistingProfile() {
+        when(store.profile(10,2)).thenReturn(Optional.empty());
+        var challenge=workflow.challenge(auth,2,"ENROLL",true);
+        assertThat(challenge.purpose()).isEqualTo("ENROLL");
+        verify(store,never()).profile(anyLong(),anyLong());
+        verify(availability).require(false);
+        verify(store).issue(eq(actor),eq(2L),anyString(),eq("ENROLL"),isNull(),eq(60));
+    }
+
+    @Test void oversizedPadReceiptCannotReachProviderOrPersistence() {
+        rejects(()->workflow.register(auth,2,token,true,upload,"x".repeat(16_385)),FACE_LIVENESS_FAILED);
+        verifyNoInteractions(liveness,embeddings,cipher);
+        verify(store,never()).register(any(),any(),any(),anyString());
+    }
     @ParameterizedTest @EnumSource(value=FaceErrorCode.class,names={"FACE_NOT_DETECTED","FACE_MULTIPLE_DETECTED","FACE_QUALITY_LOW"})
     void badDetectionCannotPersist(FaceErrorCode code) {
         when(detection.detectExactlyOne(any())).thenThrow(new FaceException(code));
@@ -75,7 +90,7 @@ class FaceWorkflowTest {
         verify(store,never()).register(any(),any(),any(),anyString());verifyNoInteractions(cipher);
     }
     @Test void failedLivenessCannotRegisterOrVerify() {
-        doThrow(new FaceException(FACE_LIVENESS_FAILED)).when(liveness).requireLivePresentation(any(),any());
+        doThrow(new FaceException(FACE_LIVENESS_FAILED)).when(liveness).requireLivePresentation(any(),any(FaceLivenessService.CaptureContext.class),isNull());
         rejects(()->workflow.register(auth,2,token,true,upload),FACE_LIVENESS_FAILED);
         rejects(()->workflow.verify(auth,2,token,upload),FACE_LIVENESS_FAILED);
         verifyNoInteractions(embeddings,cipher);verify(store,never()).grant(any(),any(),any(),anyString());

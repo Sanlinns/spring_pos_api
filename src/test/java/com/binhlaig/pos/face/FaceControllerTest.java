@@ -45,6 +45,7 @@ class FaceControllerTest {
     }
     @Test void anonymousCannotAccessFaceApis() throws Exception {
         mvc.perform(get("/api/staff/face/status")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/staff/face/diagnostics")).andExpect(status().isUnauthorized());
         mvc.perform(post("/api/staff/face/challenge").contentType("application/json").content("{\"staffId\":2,\"purpose\":\"VERIFY\"}"))
                 .andExpect(status().isUnauthorized());verifyNoInteractions(workflow);
     }
@@ -53,6 +54,7 @@ class FaceControllerTest {
         mvc.perform(multipart("/api/staff/face/register").file(new MockMultipartFile("image",new byte[]{1})).param("staffId","2").param("challenge","token").param("consent","true").with(authentication(staff)))
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FACE_FORBIDDEN"));
         mvc.perform(get("/api/staff/face/2").with(authentication(staff))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/staff/face/diagnostics").with(authentication(staff))).andExpect(status().isForbidden());
         mvc.perform(delete("/api/staff/face/2").with(authentication(staff))).andExpect(status().isForbidden());
         mvc.perform(post("/api/staff/face/2/rotate-key").with(authentication(staff))).andExpect(status().isForbidden());verifyNoInteractions(workflow);
     }
@@ -68,7 +70,7 @@ class FaceControllerTest {
     }
 
     static FaceWorkflow.Status disabledStatus(){return new FaceWorkflow.Status(true,false,false,false,false,false,false,false,true,false,0,null,false,null,0,
-            new FaceModelService.Readiness(false,false,com.binhlaig.pos.face.model.FaceModelStatus.DISABLED,com.binhlaig.pos.face.model.FaceModelStatus.DISABLED,com.binhlaig.pos.face.model.FaceModelStatus.DISABLED),"FACE_AUTH_DISABLED","Face authentication is disabled.");}
+            new FaceModelService.Readiness(false,false,com.binhlaig.pos.face.model.FaceModelStatus.DISABLED,com.binhlaig.pos.face.model.FaceModelStatus.DISABLED,com.binhlaig.pos.face.model.FaceModelStatus.DISABLED),"FACE_AUTH_DISABLED","Face authentication is disabled.",null);}
 
     @Test void disabledStatusAndLiteralSettingsGetReturnCompleteContractInsteadOf404() throws Exception {
         when(workflow.status(any(),isNull())).thenReturn(disabledStatus());when(workflow.settings(any())).thenReturn(disabledStatus());

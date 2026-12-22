@@ -18,6 +18,7 @@ import static com.binhlaig.pos.face.exception.FaceErrorCode.*;
 public class FaceModelService implements AutoCloseable {
     private final FaceProperties properties;
     private final FaceModelRuntime runtime;
+    private final FaceModelApproval approval;
     private final Map<FaceModelType, FaceModelStatus> states = new ConcurrentHashMap<>();
     private final Map<FaceModelType, FaceModelRuntime.Handle> models = new EnumMap<>(FaceModelType.class);
     private final Set<FaceModelType> inferenceValidated=ConcurrentHashMap.newKeySet();
@@ -36,9 +37,18 @@ public class FaceModelService implements AutoCloseable {
         this(properties, (path, threads) -> new OnnxFaceModelRuntime().open(path, threads));
     }
 
+    public FaceModelService(FaceProperties properties, FaceModelApproval approval) {
+        this(properties, (path, threads) -> new OnnxFaceModelRuntime().open(path, threads), approval);
+    }
+
     FaceModelService(FaceProperties properties, FaceModelRuntime runtime) {
+        this(properties,runtime,(type,metadata,version)->false);
+    }
+
+    private FaceModelService(FaceProperties properties, FaceModelRuntime runtime, FaceModelApproval approval) {
         this.properties = properties;
         this.runtime = runtime;
+        this.approval = approval;
         inferenceSlots = new Semaphore(properties.validLimits() ? properties.getMaxConcurrentRequests() : 1);
         for (var type : FaceModelType.values()) states.put(type,
                 properties.isAuthEnabled() ? FaceModelStatus.NOT_CONFIGURED : FaceModelStatus.DISABLED);
@@ -67,12 +77,13 @@ public class FaceModelService implements AutoCloseable {
     }
 
     private void validateInference(FaceModelType type) {
-        if(states.get(type)!=FaceModelStatus.READY || type==FaceModelType.FACE_LIVENESS) return;
+        if(states.get(type)!=FaceModelStatus.READY) return;
         var metadata=models.get(type).metadata();
         // Generic tensors remain usable by internal infrastructure tests, but never become face providers.
-        if(metadata==null || !(type==FaceModelType.FACE_DETECTION?OpenCvFaceModels.YUNET_SHA:OpenCvFaceModels.SFACE_SHA).equals(metadata.sha256())) return;
+        if(metadata==null || !(switch(type){case FACE_DETECTION -> OpenCvFaceModels.YUNET_SHA; case FACE_EMBEDDING -> OpenCvFaceModels.SFACE_SHA; case FACE_LIVENESS -> AntiSpoofMn3.SHA256;}).equals(metadata.sha256())) return;
         try {
-            new OpenCvFaceModels(this).validateInference(type);
+            if(type==FaceModelType.FACE_LIVENESS) new AntiSpoofMn3(this).validateInference();
+            else new OpenCvFaceModels(this).validateInference(type);
             inferenceValidated.add(type);
         } catch(Exception | LinkageError ex) {
             states.put(type,ex instanceof FaceException face && face.getCode()==FACE_MODEL_INCOMPATIBLE
@@ -126,8 +137,28 @@ public class FaceModelService implements AutoCloseable {
 
     public boolean inferenceReady(FaceModelType type) {return states.get(type)==FaceModelStatus.READY && inferenceValidated.contains(type);}
 
+    public boolean loaded(FaceModelType type) {
+        if (!lifecycle.readLock().tryLock()) return false;
+        try { return models.containsKey(type); }
+        finally { lifecycle.readLock().unlock(); }
+    }
+
+    /** Separate observable stages; loading and synthetic inference never grant approval. */
+    public record ValidationState(boolean loaded, boolean inferenceReady, boolean biometricValidated, String stage) {}
+
+    public ValidationState validationState(FaceModelType type) {
+        boolean loaded=loaded(type), inference=inferenceReady(type), validated=biometricReady(type);
+        var state=states.get(type);
+        String stage=validated?"VALIDATED":inference?"INFERENCE_READY":state==FaceModelStatus.READY?"MODEL_LOADED":state.name();
+        return new ValidationState(loaded,inference,validated,stage);
+    }
+
     public boolean biometricReady(FaceModelType type) {
-        return inferenceReady(type) && metadata(type).map(FaceModelMetadata::biometricValidated).orElse(false);
+        if(!inferenceReady(type)) return false;
+        try {
+            return metadata(type).map(value->value.biometricValidated()
+                    || approval.approved(type,value,type==FaceModelType.FACE_LIVENESS?AntiSpoofMn3.VERSION:OpenCvFaceModels.VERSION)).orElse(false);
+        } catch(RuntimeException ex) { return false; }
     }
 
     /** Internal only; not included in Actuator details or any API response. */

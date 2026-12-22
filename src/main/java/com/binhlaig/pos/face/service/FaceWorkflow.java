@@ -39,7 +39,7 @@ public class FaceWorkflow {
                          boolean authenticationReady,boolean enrollmentSupported,boolean verificationSupported,
                          boolean settingsSupported,boolean shopEnabled,long registeredCount,OffsetDateTime updatedAt,
                          boolean registered,OffsetDateTime registeredAt,long version,FaceModelService.Readiness modelReadiness,
-                         String code,String message) {}
+                         String code,String message, DiagnosticStatus diagnostics) {}
     public record Challenge(String challenge,String purpose,long staffId,int expiresInSeconds) {
         @Override public String toString(){return "FaceChallenge[redacted]";}
     }
@@ -49,6 +49,18 @@ public class FaceWorkflow {
 
     public Status status(Authentication authentication,Long staffId) {
         return settings.status(authentication,staffId);
+    }
+
+    public record DiagnosticStatus(boolean shopEnabled, boolean enrollmentReady, boolean authenticationReady,
+                                   FaceAvailability.Details backend, java.util.List<String> blockers) {}
+
+    public DiagnosticStatus diagnostics(Authentication authentication) {
+        var actor=access.actor(authentication,true);
+        var backend=availability.details();
+        boolean enabled=store.settings(actor.shopId()).enabled();
+        var blockers=new ArrayList<>(backend.blockers());
+        if(!enabled) blockers.add(FACE_SHOP_DISABLED.name());
+        return new DiagnosticStatus(enabled,enabled && backend.enrollmentReady(),enabled && backend.authenticationReady(),backend,List.copyOf(blockers));
     }
 
     public Status settings(Authentication authentication){return settings.settings(authentication);}
@@ -67,6 +79,10 @@ public class FaceWorkflow {
     }
 
     public Status register(Authentication authentication,long staffId,String challenge,boolean consent,MultipartFile upload) {
+        return register(authentication,staffId,challenge,consent,upload,null);
+    }
+
+    public Status register(Authentication authentication,long staffId,String challenge,boolean consent,MultipartFile upload,String padEvidence) {
         var actor=access.actor(authentication,true);access.target(actor,staffId,true,true);
         if(!consent) throw new FaceException(FACE_CONSENT_REQUIRED);
         availability.require(false);requireShop(actor);rate(actor,staffId);
@@ -76,7 +92,8 @@ public class FaceWorkflow {
             var image=images.validate(upload);
             try {
                 var face=detection.detectExactlyOne(image);
-                liveness.requireLivePresentation(image,challenge);
+                if(padEvidence!=null && padEvidence.length()>16_384) throw new FaceException(FACE_LIVENESS_FAILED);
+                liveness.requireLivePresentation(image,new FaceLivenessService.CaptureContext(actor.shopId(),staffId,actor.sessionId(),"ENROLL",challenge),padEvidence);
                 try(var embedding=embeddings.generate(image,face)) {
                     float[] values=embedding.values();
                     try {store.register(actor,ticket,cipher.encrypt(actor.shopId(),staffId,embedding.modelVersion(),values),embedding.modelVersion());}
@@ -89,6 +106,10 @@ public class FaceWorkflow {
     }
 
     public Result verify(Authentication authentication,long staffId,String challenge,MultipartFile upload) {
+        return verify(authentication,staffId,challenge,upload,null);
+    }
+
+    public Result verify(Authentication authentication,long staffId,String challenge,MultipartFile upload,String padEvidence) {
         var actor=access.actor(authentication,false);access.target(actor,staffId,false,true);
         availability.require(true);requireShop(actor);rate(actor,staffId);
         var ticket=store.consume(actor,staffId,FaceTokens.hash(challenge),"VERIFY");
@@ -99,7 +120,9 @@ public class FaceWorkflow {
             if(!OpenCvFaceModels.VERSION.equals(profile.modelVersion())) throw new FaceException(FACE_MODEL_VERSION_MISMATCH);
             var image=images.validate(upload);
             try {
-                var face=detection.detectExactlyOne(image);liveness.requireLivePresentation(image,challenge);
+                var face=detection.detectExactlyOne(image);
+                if(padEvidence!=null && padEvidence.length()>16_384) throw new FaceException(FACE_LIVENESS_FAILED);
+                liveness.requireLivePresentation(image,new FaceLivenessService.CaptureContext(actor.shopId(),staffId,actor.sessionId(),"VERIFY",challenge),padEvidence);
                 try(var embedding=embeddings.generate(image,face)) {
                     if(!profile.modelVersion().equals(embedding.modelVersion())) throw new FaceException(FACE_MODEL_VERSION_MISMATCH);
                     float[] presented=embedding.values();

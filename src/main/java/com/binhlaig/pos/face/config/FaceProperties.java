@@ -24,6 +24,9 @@ public class FaceProperties {
     private int maxConcurrentRequests = 2;
     // No production decision threshold exists until a provider is calibrated.
     private Double verificationThreshold;
+    private Double livenessThreshold;
+    private String livenessCalibrationId = "";
+    private String livenessCalibrationModelVersion = "";
     private String calibrationId = "";
     private String calibrationModelVersion = "";
     private String templateKeysJson = "";

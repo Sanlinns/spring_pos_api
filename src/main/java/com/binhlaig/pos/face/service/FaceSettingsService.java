@@ -42,7 +42,7 @@ public class FaceSettingsService {
     public FaceWorkflow.Status update(Authentication authentication,boolean enabled,Long expectedVersion) {
         var actor=access.actor(authentication,true);
         // Disabling never requires files, native code, keys, calibration or PAD.
-        if(enabled)availability.require(true);
+        if(enabled)availability.require(false);
         try{return response(actor,null,store.updateSettings(actor,enabled,expectedVersion),true);}
         catch(DataAccessException ex){throw unavailable();}
     }
@@ -59,7 +59,15 @@ public class FaceSettingsService {
         return new FaceWorkflow.Status(true,settingsView?settings.enabled():diagnostic.serverEnabled(),diagnostic.serverEnabled(),ready,
                 diagnostic.authenticationReady(),ready,diagnostic.enrollmentReady() && settings.enabled(),ready,true,settings.enabled(),
                 stats.registeredCount(),latest(stats.updatedAt(),settings.updatedAt()),profile.registered(),profile.registeredAt(),settings.version(),
-                models.readiness(),code,message);
+                models.readiness(),code,message,details(settings.enabled()));
+    }
+
+    private FaceWorkflow.DiagnosticStatus details(boolean enabled) {
+        var backend=availability.details();
+        var blockers=new java.util.ArrayList<>(backend.blockers());
+        if(!enabled) blockers.add(FACE_SHOP_DISABLED.name());
+        return new FaceWorkflow.DiagnosticStatus(enabled,enabled && backend.enrollmentReady(),
+                enabled && backend.authenticationReady(),backend,java.util.List.copyOf(blockers));
     }
 
     private OffsetDateTime latest(OffsetDateTime a,OffsetDateTime b){return a==null?b:b==null?a:a.isAfter(b)?a:b;}

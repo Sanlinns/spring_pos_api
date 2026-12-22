@@ -34,6 +34,14 @@ public class FaceTemplateCipher {
         catch (FaceException ex) { return false; }
     }
 
+    public record Diagnostics(boolean encryptionConfigured, boolean activeKeyAvailable, boolean encryptionReady) {}
+
+    public Diagnostics diagnostics() {
+        boolean configured=properties.getTemplateKeysJson()!=null && !properties.getTemplateKeysJson().isBlank();
+        boolean active=available();
+        return new Diagnostics(configured,active,active);
+    }
+
     private SecretKeySpec key(String version) {
         try {
             if(version==null || !version.matches("[A-Za-z0-9_-]{1,64}")) throw new IllegalArgumentException();

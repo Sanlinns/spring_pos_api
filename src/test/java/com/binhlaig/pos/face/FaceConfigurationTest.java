@@ -50,6 +50,12 @@ class FaceConfigurationTest {
         });
     }
 
+    @Test void legacySingleImagePadCannotSilentlySatisfyProtectedEvidenceProtocol() {
+        FaceLivenessService legacy=(image,challenge)->{};
+        rejects(()->legacy.requireLivePresentation(null,new FaceLivenessService.CaptureContext(1,2,
+                java.util.UUID.randomUUID(),"ENROLL","challenge"),"client-says-live"),FACE_LIVENESS_UNAVAILABLE);
+    }
+
     @Test void errorsUseExistingEnvelopeWithoutNativeDetails() {
         var response = new GlobalExceptionHandler().handleFace(new FaceException(FACE_MODEL_LOAD_FAILED),
                 new MockHttpServletRequest("POST", "/internal-test"));

@@ -25,6 +25,8 @@ class FaceSettingsServiceTest {
         when(store.registrationStats(10)).thenReturn(new FaceStore.RegistrationStats(0,null));
         when(models.readiness()).thenReturn(new FaceModelService.Readiness(false,false,FaceModelStatus.DISABLED,FaceModelStatus.DISABLED,FaceModelStatus.DISABLED));
         when(availability.diagnostics()).thenReturn(disabled());
+        when(availability.details()).thenReturn(new FaceAvailability.Details(false,true,null,null,null,
+                false,false,false,false,false,false,false,List.of(FACE_AUTH_DISABLED.name())));
     }
     static FaceAvailability.Diagnostics disabled(){return new FaceAvailability.Diagnostics(false,false,false,false,false,false,false,false,FACE_AUTH_DISABLED,"Face authentication is disabled.");}
     @Test void disabledStatusStillSucceedsAndSeparatesConnectivityFromAuthentication() {
@@ -51,7 +53,7 @@ class FaceSettingsServiceTest {
         });
     }
     @Test void enablingBlockedByRealReadinessCodeDoesNotWriteSettings() {
-        doThrow(new FaceException(FACE_LIVENESS_UNAVAILABLE)).when(availability).require(true);
+        doThrow(new FaceException(FACE_LIVENESS_UNAVAILABLE)).when(availability).require(false);
         assertThatThrownBy(()->service.update(auth,true,null)).isInstanceOfSatisfying(FaceException.class,
                 ex->assertThat(ex.getCode()).isEqualTo(FACE_LIVENESS_UNAVAILABLE));
         verifyNoInteractions(store);
@@ -62,6 +64,14 @@ class FaceSettingsServiceTest {
         var response=service.update(auth,false,null);
         assertThat(response.shopEnabled()).isFalse();assertThat(response.updatedAt()).isEqualTo(now);assertThat(response.version()).isEqualTo(3);
         verify(availability,never()).require(anyBoolean());
+    }
+
+    @Test void firstEnrollmentCanEnableShopWithoutVerificationCalibrationOrExistingProfiles() {
+        when(store.updateSettings(actor,true,null)).thenReturn(new FaceStore.ShopSettings(true,null,1));
+        assertThat(service.update(auth,true,null).shopEnabled()).isTrue();
+        verify(availability).require(false);
+        verify(availability,never()).require(true);
+        verify(store,never()).profile(anyLong(),anyLong());
     }
     @Test void readyBackendStillRequiresPerShopOptIn() {
         when(availability.diagnostics()).thenReturn(new FaceAvailability.Diagnostics(true,true,true,true,true,true,true,true,null,"Backend ready."));
