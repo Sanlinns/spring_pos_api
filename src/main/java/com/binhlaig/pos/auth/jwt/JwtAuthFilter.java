@@ -46,6 +46,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI().substring(request.getContextPath().length());
         return path.equals("/api/sheet") || path.startsWith("/api/sheet/")
+                || path.equals("/api/market/customer") || path.startsWith("/api/market/customer/")
+                || path.equals("/api/market/shops") || path.startsWith("/api/market/shops/")
                 || com.binhlaig.pos.notes.share.NotePublicPaths.publicPost(request);
     }
 
@@ -318,6 +320,12 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             String message
     ) throws IOException {
         SecurityContextHolder.clearContext();
+
+        if (request.getRequestURI().startsWith(request.getContextPath()+"/api/market/")) {
+            response.setStatus(401); response.setContentType("application/json");
+            response.getWriter().write("{\"status\":401,\"code\":\"UNAUTHORIZED\",\"message\":\"Authentication required\"}");
+            return;
+        }
 
         if (com.binhlaig.pos.notes.NoteSecurity.isNotes(request)) {
             response.setStatus(401);

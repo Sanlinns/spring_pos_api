@@ -32,6 +32,8 @@ services:
       - ../.env
     environment:
       SERVER_PORT: ${SERVER_PORT:-8080}
+      MARKET_ENABLED: ${MARKET_ENABLED:-false}
+      MARKET_BRIDGE_SECRET: ${MARKET_BRIDGE_SECRET:-}
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-}
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-posdb}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-posuser}

@@ -62,6 +62,8 @@ class SessionIntegrationTest {
     @Import({com.binhlaig.pos.common.ShopTime.class, SessionService.class, SessionStore.class, SessionCookies.class, ClientMetadataResolver.class, JwtService.class, AuthService.class,
             PasswordResetService.class, SecurityUserDetailsService.class, JwtAuthFilter.class, SecurityConfig.class,
             AuthController.class, DeviceController.class, GlobalExceptionHandler.class, Probe.class, PlanLimitService.class,
+            com.binhlaig.pos.notes.share.NotePublicAccessFilter.class,
+            com.binhlaig.pos.receipt.service.PosPriceOverridePolicy.class,
             com.binhlaig.pos.owner.OwnerController.class, com.binhlaig.pos.owner.OwnerService.class,
             com.binhlaig.pos.me.MeController.class, com.binhlaig.pos.me.MeService.class,
             com.binhlaig.pos.receipt.controller.PosReceiptController.class, AccountContextService.class, com.binhlaig.pos.receipt.service.PosReceiptService.class, com.binhlaig.pos.modules.product.ProductController.class, com.binhlaig.pos.modules.product.ProductService.class, com.binhlaig.pos.modules.product.StockService.class, com.binhlaig.pos.modules.product.StockRequestService.class, com.binhlaig.pos.shop.ShopSettingsController.class, com.binhlaig.pos.shop.ShopSettingsService.class, com.binhlaig.pos.shopfeature.ShopFeatureController.class, com.binhlaig.pos.receiptsetting.controller.ReceiptSettingController.class, com.binhlaig.pos.receiptsetting.service.ReceiptSettingService.class})

@@ -239,6 +239,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/tasks/ping").permitAll()
 
                         // protected APIs
+                        .requestMatchers("/api/market/merchant/**").hasRole("ADMIN")
                         .requestMatchers("/api/product-categories/**","/api/product-masters/**").hasRole("ADMIN")
                         .requestMatchers("/api/owner/**").hasRole("ADMIN")
                         .requestMatchers("/api/me/**").authenticated()
@@ -252,9 +253,18 @@ public class SecurityConfig {
                 )
 
                 .exceptionHandling(e -> e
+                        .accessDeniedHandler((req,res,ex) -> {
+                            if (req.getRequestURI().startsWith(req.getContextPath()+"/api/market/")) {
+                                res.setStatus(403); res.setContentType("application/json");
+                                res.getWriter().write("{\"status\":403,\"code\":\"FORBIDDEN\",\"message\":\"Shop owner required\"}");
+                            } else new org.springframework.security.web.access.AccessDeniedHandlerImpl().handle(req,res,ex);
+                        })
                         .authenticationEntryPoint((req, res, ex) ->
                                 {
-                                    if (req.getRequestURI().startsWith("/api/calendar/")) {
+                                    if (req.getRequestURI().startsWith(req.getContextPath()+"/api/market/")) {
+                                        res.setStatus(401); res.setContentType("application/json");
+                                        res.getWriter().write("{\"status\":401,\"code\":\"UNAUTHORIZED\",\"message\":\"Authentication required\"}");
+                                    } else if (req.getRequestURI().startsWith("/api/calendar/")) {
                                         com.binhlaig.pos.calendar.CalendarEntrySecurityError.unauthorized(
                                                 req, res, "UNAUTHORIZED", "Unauthorized");
                                     } else {
